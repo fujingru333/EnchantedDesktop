@@ -1,0 +1,22 @@
+# Build results
+bin/
+obj/
+
+# Visual Studio cache / user settings
+.vs/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# NuGet
+*.nupkg
+*.snupkg
+packages/
+*.nuget.props
+*.nuget.targets
+
+# OS files
+Thumbs.db
+Desktop.ini
+.DS_Store
