@@ -1,0 +1,72 @@
+namespace EnchantedDesktop.Owl.Animation
+{
+    /// <summary>一段动画：有序帧 + 每帧持续的心跳 tick 数。</summary>
+    public sealed class OwlAnimation
+    {
+        public string[] Frames { get; }
+        public int TicksPerFrame { get; }
+
+        public OwlAnimation(string[] frames, int ticksPerFrame)
+        {
+            Frames = frames;
+            TicksPerFrame = ticksPerFrame;
+        }
+    }
+
+    /// <summary>
+    /// 帧切换动画播放器：由全局 30Hz 心跳驱动 Tick()。
+    /// 只管"当前播到哪一帧"，不管行为——什么时候起飞、飞去哪里是行为层（OwlDemo/以后的 OwlBehavior）的事。
+    /// 所有动画都是循环帧序；单次动作的时长由行为层控制（播够时间后行为层会切回 perch）。
+    /// </summary>
+    public sealed class OwlAnimator
+    {
+        private readonly Views.OwlWindow _window;
+        private readonly Dictionary<string, OwlAnimation> _anims;
+        private string _current = "";
+        private int _tickInAnim;
+        private string _lastApplied = "";
+
+        public OwlAnimator(Views.OwlWindow window)
+        {
+            _window = window;
+            _anims = new Dictionary<string, OwlAnimation>
+            {
+                // --- 栖息与待机小动作 ---
+                ["perch"]      = new(new[] { "perch" }, 1),
+                ["blink"]      = new(new[] { "eyes_closed" }, 1),   // 眨眼时长由行为层给（约 6 tick）
+                ["head_left"]  = new(new[] { "head_left" }, 1),
+                ["head_right"] = new(new[] { "head_right" }, 1),
+                // --- 飞行 ---
+                ["flap"]       = new(new[] { "fly_up", "fly_down" }, 4),   // 扇翅循环 ~7.5 fps
+                ["glide"]      = new(new[] { "glide" }, 1),
+                ["land"]       = new(new[] { "land" }, 1),
+            };
+        }
+
+        /// <summary>切换动画。同名调用无副作用，行为层可以每 tick 都调。</summary>
+        public void Play(string name)
+        {
+            if (_current == name || !_anims.ContainsKey(name)) return;
+            _current = name;
+            _tickInAnim = 0;
+            ShowFrame(_anims[name].Frames[0]);
+        }
+
+        /// <summary>每个心跳 tick 调一次：推进帧序号。</summary>
+        public void Tick()
+        {
+            if (_current == "") return;
+            var anim = _anims[_current];
+            int index = _tickInAnim / anim.TicksPerFrame % anim.Frames.Length;
+            _tickInAnim++;
+            ShowFrame(anim.Frames[index]);
+        }
+
+        private void ShowFrame(string frame)
+        {
+            if (frame == _lastApplied) return;
+            _lastApplied = frame;
+            _window.ShowFrame(FrameStore.Get(frame));
+        }
+    }
+}

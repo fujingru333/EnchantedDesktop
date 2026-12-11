@@ -10,6 +10,8 @@
 
   <ItemGroup>
     <Resource Include="Assets\Portraits\portrait.png" />
+    <!-- 猫头鹰全部动画帧统一入库，新增帧无需改 csproj -->
+    <Resource Include="Assets\Owls\Owl01\*.png" />
   </ItemGroup>
 
 </Project>

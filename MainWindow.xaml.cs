@@ -114,7 +114,10 @@ namespace EnchantedDesktop
             Bounce.BeginAnimation(ScaleTransform.ScaleYProperty, pop.Clone());
         }
 
-        // 临时开发用：双击肖像退出程序。阶段六有了托盘菜单后，会换成"退出"菜单项。
-        private void Window_MouseDoubleClick(object sender, MouseButtonEventArgs e) => Close();
+        // 临时开发用：Ctrl+双击退出（防止单击弹跳/拖动时误触关闭；阶段六换成托盘菜单"退出"）。
+        private void Window_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+        {
+            if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control)) Close();
+        }
     }
 }
