@@ -20,12 +20,12 @@ namespace EnchantedDesktop.Owl
         private DispatcherTimer? _heartbeat;
         private readonly List<IOwlTickable> _tickables = new();
 
-        /// <summary>阶段二：创建一只演示猫头鹰（脚本化行为，阶段三接入环境感知后替换）。</summary>
-        public void LaunchDemoOwl()
+        /// <summary>阶段三起：创建一只会找真实窗口停留的猫头鹰（行为决策在 OwlBehavior）。</summary>
+        public void LaunchOwl()
         {
             var win = new Views.OwlWindow();
             win.Show();
-            Register(new OwlDemo(win));
+            Register(new Behavior.OwlBehavior(win));
         }
 
         public void Register(IOwlTickable tickable)

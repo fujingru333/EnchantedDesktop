@@ -15,7 +15,7 @@ namespace EnchantedDesktop
             base.OnStartup(e);
 
             // 猫头鹰送信（肖像已按用户要求暂时搁置，代码保留，需要时恢复 new MainWindow().Show()）
-            OwlManager.I.LaunchDemoOwl();   // 阶段二：演示猫头鹰（栖息/眨眼/转头/定时起飞兜圈）
+            OwlManager.I.LaunchOwl();   // 阶段三：会找真实窗口停留/跟随/避遮挡的猫头鹰
         }
     }
 }
