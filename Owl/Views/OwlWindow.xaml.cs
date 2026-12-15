@@ -16,7 +16,12 @@ namespace EnchantedDesktop.Owl.Views
         private const long WS_EX_NOACTIVATE = 0x08000000;
         private const long WS_EX_TOOLWINDOW = 0x00000080;
         private const uint WM_MOUSEACTIVATE = 0x0021;
+        private const int WM_NCHITTEST = 0x0084;
         private static readonly IntPtr MA_NOACTIVATE = new(3);
+        private static readonly IntPtr HTCLIENT = new(1);
+        private static readonly IntPtr HTTRANSPARENT = new(-1);
+
+        private double _dpi = 1;   // 猫头鹰只在主屏，取主屏缩放即可
 
         [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
         private static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);
@@ -44,6 +49,8 @@ namespace EnchantedDesktop.Owl.Views
             HwndSource.FromHwnd(hwnd)?.AddHook(WndProc);
             long ex = GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64();
             SetWindowLongPtr(hwnd, GWL_EXSTYLE, new IntPtr(ex | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW));
+
+            _dpi = System.Windows.Media.VisualTreeHelper.GetDpi(this).DpiScaleX;
         }
 
         private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
@@ -53,7 +60,29 @@ namespace EnchantedDesktop.Owl.Views
                 handled = true;
                 return MA_NOACTIVATE;
             }
+            if (msg == WM_NCHITTEST)
+            {
+                // 自己按 alpha 回答命中：实心像素 HTCLIENT（可点猫头鹰），透明像素 HTTRANSPARENT
+                // （系统把点击转发给身后窗口——默认整窗矩形都会拦截，正是"挡住按钮"的原因）。
+                // lParam 是物理屏幕坐标（PMv2 收到时不再虚拟化）；窗口 Left/Top 是 DIP。
+                int x = unchecked((short)(long)lParam);
+                int y = unchecked((short)(((long)lParam >> 16) & 0xFFFF));
+                handled = true;
+                return HitTestPhysical(x, y) ? HTCLIENT : HTTRANSPARENT;
+            }
             return IntPtr.Zero;
+        }
+
+        // 物理屏幕坐标 → 当前帧画布像素，查 alpha 掩码；朝左时水平镜像
+        private bool HitTestPhysical(int physX, int physY)
+        {
+            var (cw, ch) = Bird.MaskSize;
+            if (cw == 0 || ActualWidth < 1 || ActualHeight < 1) return true;   // 掩码没就绪 → 按矩形处理
+            double fx = (physX - Left * _dpi) / (ActualWidth * _dpi) * cw;
+            double fy = (physY - Top * _dpi) / (ActualHeight * _dpi) * ch;
+            int px = (int)fx, py = (int)fy;
+            if (Flip.ScaleX < 0) px = cw - 1 - px;
+            return Bird.IsOpaque(px, py);
         }
 
         // 动画层换帧
@@ -62,10 +91,18 @@ namespace EnchantedDesktop.Owl.Views
         // 朝向：帧素材一律朝右，向左移动时水平镜像
         internal void SetFacing(bool facingRight) => Flip.ScaleX = facingRight ? 1 : -1;
 
+        /// <summary>用户点了/按住拖了猫头鹰 → 受惊飞走（行为层订阅）。Ctrl+双击仍是关闭。</summary>
+        internal event Action? Startled;
+
+        private void RaiseStartled() => Startled?.Invoke();
+
+        private void OwlWindow_MouseLeftButtonDown(object sender, MouseButtonEventArgs e) => RaiseStartled();
+
         // 临时开发用：Ctrl+双击关闭（防止误触；阶段五/六换成托盘控制）。
         private void OwlWindow_MouseDoubleClick(object sender, MouseButtonEventArgs e)
         {
             if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control)) Close();
+            else RaiseStartled();
         }
     }
 }

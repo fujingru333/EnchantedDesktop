@@ -36,10 +36,12 @@ namespace EnchantedDesktop.Owl.Animation
                 ["blink"]      = new(new[] { "eyes_closed" }, 1),   // 眨眼时长由行为层给（约 6 tick）
                 ["head_left"]  = new(new[] { "head_left" }, 1),
                 ["head_right"] = new(new[] { "head_right" }, 1),
+                // --- 理毛（阶段 D 待机大动作，5 帧连续播放） ---
+                ["preen"]      = new(new[] { "preen1", "preen2", "preen3", "preen4", "preen5" }, 4),  // ~7.5 fps，一轮约 0.67s
                 // --- 飞行 ---
                 ["flap"]       = new(new[] { "fly_up", "fly_down" }, 4),   // 扇翅循环 ~7.5 fps
                 ["glide"]      = new(new[] { "glide" }, 1),
-                ["land"]       = new(new[] { "land" }, 1),
+                ["land"]       = new(new[] { "land", "land2" }, 5),        // 着陆两帧摆动 ~6 fps
             };
         }
 

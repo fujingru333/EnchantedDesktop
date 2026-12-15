@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Windows;
 using System.Windows.Media;
 using EnchantedDesktop.Desktop;
@@ -5,22 +6,28 @@ using EnchantedDesktop.Desktop;
 namespace EnchantedDesktop.Owl.Behavior
 {
     /// <summary>
-    /// 猫头鹰行为状态机（阶段三）：等待悬停 → 飞往停留点 → 降落 → 栖息 → 起飞离开，循环。
-    /// 验证设计基线的三条规则：
-    /// · 宿主窗口慢速移动 → 猫头鹰跟着挪；
-    /// · 快速拖动 / 最小化（从快照消失）/ 被前排窗口遮挡 → 起飞重找落点；
-    /// · 找不到落点（窗口都太窄/贴屏幕顶）→ 左下角悬停等待，定期重试。
-    /// 送信剧情（带信飞入、定时来访）是阶段四的事；待机小动作（眨眼/歪头）沿用阶段二。
+    /// 猫头鹰行为状态机。阶段三基线五态之上做了行为自然化（A/B/C 三步）：
+    /// · A 边界状态：Recovering（起飞后的稳定期：上扬+远离旧宿主漂移）、
+    ///   Returning（找不到落点时显式飞回左下等待区，绝不瞬移）；
+    /// · B 分级反应：慢速跟随；快速先展翅警示几拍、持续快速才起飞；
+    ///   遮挡按身体覆盖区采样判定（擦过边缘容忍，中心持续被盖/整行被盖才走）；
+    /// · C 飞行三段式：起飞加速在 Recovering 完成 → 巡航（远距扇翅/滑翔交替）→
+    ///   进近线性减速 → 贴近播 land，落定有下沉缓冲；
+    ///   位移全部按实际 Δt × DIP/秒 计算，不受 DispatcherTimer 漂移影响。
+    /// · D 待机深化：平时眨眼/歪头不变；距上次理毛够久（≥PreenMinGapSec）才可能插入
+    ///   5 帧×2 轮的理毛大动作；持续静止 DrowseAfterSec 秒后打盹——闭眼 + ±1 DIP 缓慢呼吸，
+    ///   宿主移动/遮挡/受惊/起飞即醒。
     /// </summary>
     public sealed class OwlBehavior : IOwlTickable
     {
-        private enum State { Waiting, Flying, FindingPerch, Perched, Leaving }
+        private enum State { Waiting, Recovering, Flying, FindingPerch, Perched, Returning }
 
         private readonly Views.OwlWindow _window;
         private readonly Animation.OwlAnimator _animator;
         private readonly DesktopMonitor _monitor = new();
         private readonly PositionCalculator _calc = new();
         private readonly Random _rnd = new();
+        private readonly Stopwatch _clock = Stopwatch.StartNew();
 
         private readonly double _dpiX, _dpiY;
         private readonly Size _owlSize;      // 窗口尺寸（DIP）
@@ -32,28 +39,70 @@ namespace EnchantedDesktop.Owl.Behavior
         private double _hoverPhase;
         private int _stateTicks;             // 当前状态已走 tick
         private int _idleTicks;              // 小动作当前步剩余 tick
+        private double _dt = 0.033;          // 本次 tick 距上次的实际秒数（Tick 里刷新，钳制上限）
+        private long _lastMs;
 
         private PerchSpot _target;           // 飞往/正在停留的点
         private IntPtr _perchHwnd;           // Perched 时的宿主（IntPtr.Zero = 任务栏）
         private Rect _perchBounds;           // 上一 tick 的宿主边界（算速度/跟随基准）
         private IntPtr _avoidHwnd = IntPtr.Zero;   // 刚起飞后暂时避开的宿主
+        private Point _awayFrom;             // Recovering 横漂的远离基准（旧宿主中心）
+        private int _taskbarUpgradeTicks;    // 停在任务栏时，距下次"看看有没有更好的窗口落点"的倒计时
+
+        // B：分级反应
+        private int _fastTicks;              // 时间窗内快速移动的累计 tick 数
+        private int _calmTicks;              // 连续静止 tick 数（攒够才清零快速累计）
+        private int _occludeTicks;           // 身体中心被持续遮挡的 tick 数
+
+        // C：飞行动态
+        private bool _gliding;               // 巡航滑翔段
+        private int _glideSwitchTicks;       // 距下次扇翅/滑翔切换的 tick 数
+        private double _glidePhase;
+        private int _settleTicks;            // 降落缓冲进度
+        private double _cushion;             // 视觉垂直偏移（降落下沉/滑翔浮动），写窗口时叠加
 
         // 待机小动作编排（同阶段二）
         private List<(string anim, int dur)> _idlePlan = new();
         private int _idleStep;
         private int _nextActionTicks;
 
-        // 参数（1 tick ≈ 33~48ms）
-        private const double FlySpeedPerTick = 5;    // ≈ 150 DIP/秒
-        private const double FastMovePerTick = 4;    // 宿主每 tick 位移超过它 → 判定快速拖动
-        private const double HoverHeightDip = 30;    // 等待悬停高度
-        private const int LandTicks = 10;            // 降落姿势时长
-        private const int LeaveTicks = 14;           // 起飞上扬时长
-        private const int FirstSearchTicks = 20;     // 启动后约 1 秒就开始找落点
-        private const int RetargetEveryTicks = 60;   // 等待状态每 ~2 秒重试
+        // D：打盹与理毛
+        private bool _drowsing;              // 长时间静止后的打盹（闭眼帧 + 呼吸起伏）
+        private double _breathPhase;         // 呼吸正弦相位
+        private double _stillSec;            // 栖息中连续静止的秒数
+        private double _secSincePreen;       // 栖息中距上次理毛的秒数
+
+        // ---- 参数：速度一律 DIP/秒（乘 _dt 用），时长一律 tick ----
+        private const double FlySpeed = 150;      // 巡航 ≈ 150 DIP/秒
+        private const double RecoverSpeedY = 110; // 起飞上扬（峰值）
+        private const double RecoverDriftX = 70;  // 起飞横漂（峰值）
+        private const double FastMovePerTick = 4; // 宿主每 tick 位移超过它 → 判定快速移动
+        private const double HoverHeightDip = 30; // 等待悬停高度
+        private const double ApproachDist = 100;  // 距目标多近进入减速段
+        private const double LandDist = 25;       // 末段爬行 + 播 land
+        private const double ArriveDist = 12;     // Returning 判定"到家"
+        private const double GlideMinDist = 100;  // 距离够远才插入滑翔段
+        private const int LandTicks = 10;         // 降落姿势时长
+        private const int RecoverTicks = 14;      // 起飞稳定期时长
+        private const int GlideTicks = 12;        // 滑翔段时长
+        private const int FlapTicks = 10;         // 巡航扇翅段时长
+        private const int FastTakeoffTicks = 6;   // 快速移动累计 tick 数超过它 → 起飞（跨越零散静止拍累计）
+        private const int CalmResetTicks = 5;     // 连续这么多拍静止才把快速累计清零（拖动中的换手/停顿不清账）
+        private const int OccludeGraceTicks = 6;  // 中心被持续遮挡的宽限（边缘擦过不触发）
+        private const int SettleTicks = 8;        // 降落下沉缓冲时长
+        private const int FirstSearchTicks = 20;  // 启动/到家后约 1 秒就开始找落点
+        private const int RetargetEveryTicks = 60;// 等待/返航途中每 ~2 秒重试
+        private const int TaskbarUpgradeEveryTicks = 75; // 任务栏栖息每 ~2.5 秒检查一次更好的窗口落点
         private const int BlinkTicks = 6;
         private const int TurnTicks = 30;
         private const int TurnPauseTicks = 12;
+        // D：打盹与理毛
+        private const int DrowseAfterSec = 240;     // 持续静止 4 分钟后打盹
+        private const double BreathPeriodSec = 3.2; // 呼吸周期（秒）
+        private const double BreathAmpDip = 1.0;    // 呼吸起伏幅度（DIP，纯视觉偏移）
+        private const int PreenMinGapSec = 90;      // 两次理毛最小间隔秒数
+        private const int PreenLoops = 2;           // 理毛播放轮数
+        private const int PreenLoopTicks = 20;      // 一轮的 tick 数（5 帧 × 4 tick/帧）
 
         public OwlBehavior(Views.OwlWindow window)
         {
@@ -68,32 +117,43 @@ namespace EnchantedDesktop.Owl.Behavior
             var work = SystemParameters.WorkArea;
             _minY = work.Top + 4;
             _animator.Play("flap");
+            _window.Startled += OnStartled;   // 用户点击/拖拽猫头鹰 → 受惊飞走
+        }
+
+        // 受惊：只在"停稳"或"悬停/正在落"时逃离；飞行途中点了不重置轨迹
+        private void OnStartled()
+        {
+            if (_state is State.Perched or State.Waiting or State.FindingPerch) TakeOff();
         }
 
         public void Tick()
         {
             if (!_window.IsLoaded) return;
+            long now = _clock.ElapsedMilliseconds;
+            _dt = Math.Min(0.1, (now - _lastMs) / 1000.0);   // 钳到 100ms：卡顿后不许瞬移
+            _lastMs = now;
             var snap = _monitor.Capture(_dpiX, _dpiY);
 
             switch (_state)
             {
                 case State.Waiting: TickWaiting(snap); break;
+                case State.Recovering: TickRecovering(snap); break;
                 case State.Flying: TickFlying(snap); break;
                 case State.FindingPerch: TickFindingPerch(snap); break;
                 case State.Perched: TickPerched(snap); break;
-                case State.Leaving: TickLeaving(snap); break;
+                case State.Returning: TickReturning(snap); break;
             }
             _animator.Tick();
         }
 
-        // --- 等待：左下角上方悬停扇翅，定期找落点 ---
+        // --- 等待：在家附近扇翅悬停，定期找落点（通常从 Returning 到家后进入）---
         private void TickWaiting(DesktopSnapshot snap)
         {
             _animator.Play("flap");
             _hoverPhase += 0.08;
-            double x = _home.X + Math.Sin(_hoverPhase * 0.7) * 10;
-            double y = Math.Max(_minY, _home.Y - HoverHeightDip + Math.Sin(_hoverPhase) * 12);
-            MoveTo(x, y);
+            var hover = HoverPoint();
+            FaceTowards(hover.X);
+            StepTowards(hover, FlySpeed);
 
             _stateTicks++;
             if (_stateTicks == FirstSearchTicks || _stateTicks % RetargetEveryTicks == 0)
@@ -105,20 +165,91 @@ namespace EnchantedDesktop.Owl.Behavior
                 }
         }
 
-        // --- 飞往目标 ---
-        private void TickFlying(DesktopSnapshot snap)
+        // --- A：返航——从当前位置平滑飞回等待区（路上仍顺带找新落点）---
+        private void TickReturning(DesktopSnapshot snap)
         {
             _animator.Play("flap");
-            double dx = _target.Pos.X - _pos.X;
-            if (dx > 0.5) _window.SetFacing(true);
-            else if (dx < -0.5) _window.SetFacing(false);
+            _hoverPhase += 0.08;
+            var hover = HoverPoint();
+            FaceTowards(hover.X);
 
-            if (StepTowards(_target.Pos))
+            double dist = (hover - _pos).Length;
+            double speed = FlySpeed * (dist < 40 ? 0.45 + 0.55 * (dist / 40) : 1);   // 到家前减速
+            StepTowards(hover, speed);
+            if ((hover - _pos).Length <= ArriveDist)
             {
-                _state = State.FindingPerch;
+                _state = State.Waiting;
                 _stateTicks = 0;
-                _animator.Play("land");
             }
+
+            _stateTicks++;
+            if (_stateTicks == FirstSearchTicks || _stateTicks % RetargetEveryTicks == 0)
+                if (_calc.TryFindPerch(snap, _owlSize.Width, _owlSize.Height, _avoidHwnd, out _target))
+                {
+                    _avoidHwnd = IntPtr.Zero;
+                    _state = State.Flying;
+                    _stateTicks = 0;
+                }
+        }
+
+        // --- A/C：起飞稳定期——上扬 + 远离旧宿主横漂，速度渐升；结束再选目标 ---
+        private void TickRecovering(DesktopSnapshot snap)
+        {
+            _animator.Play("flap");
+            double ramp = 0.4 + 0.6 * Math.Min(1, _stateTicks / (double)RecoverTicks);   // 40%→100% 加速
+
+            double midX = _pos.X + _owlSize.Width / 2;
+            double away = midX - _awayFrom.X;
+            double dx = Math.Abs(away) > 4 ? Math.Sign(away) * RecoverDriftX * ramp * _dt : 0;
+            var wa = SystemParameters.WorkArea;
+            MoveTo(Math.Clamp(_pos.X + dx, wa.Left + 4, wa.Right - _owlSize.Width - 4),
+                   Math.Max(_minY, _pos.Y - RecoverSpeedY * ramp * _dt));
+
+            _stateTicks++;
+            if (_stateTicks < RecoverTicks) return;
+
+            if (_calc.TryFindPerch(snap, _owlSize.Width, _owlSize.Height, _avoidHwnd, out _target))
+                _state = State.Flying;
+            else
+                _state = State.Returning;
+            _stateTicks = 0;
+            _avoidHwnd = IntPtr.Zero;
+        }
+
+        // --- C：三段式飞行——巡航（扇翅/滑翔交替）+ 进近线性减速 ---
+        private void TickFlying(DesktopSnapshot snap)
+        {
+            double dist = (_target.Pos - _pos).Length;
+
+            if (dist > GlideMinDist)
+            {
+                // 巡航：距离远时扇翅与滑翔交替，滑翔带轻微上下浮动
+                if (--_glideSwitchTicks <= 0)
+                {
+                    _gliding = !_gliding;
+                    _glideSwitchTicks = _gliding ? GlideTicks : FlapTicks;
+                    _animator.Play(_gliding ? "glide" : "flap");
+                }
+                _cushion = _gliding ? Math.Sin(_glidePhase += 0.22) * 1.5 : 0;
+                FaceTowards(_target.Pos.X);
+                StepTowards(_target.Pos, FlySpeed);
+            }
+            else
+            {
+                // 进近：停滑翔，dist 从 ApproachDist→LandDist 线性减速到 35%，贴近时放降落姿势
+                _gliding = false;
+                double t = Math.Clamp((dist - LandDist) / (ApproachDist - LandDist), 0, 1);
+                FaceTowards(_target.Pos.X);
+                bool arrived = StepTowards(_target.Pos, FlySpeed * (0.35 + 0.65 * t));
+                _animator.Play(arrived || dist <= LandDist ? "land" : "flap");
+                if (arrived)
+                {
+                    _cushion = 0;
+                    _state = State.FindingPerch;
+                    _stateTicks = 0;
+                }
+            }
+            ApplyPos();
         }
 
         // --- 到达落点：复核宿主仍在且可站，然后摆降落姿势 ---
@@ -134,7 +265,8 @@ namespace EnchantedDesktop.Owl.Behavior
 
             if (++_stateTicks < LandTicks) return;
 
-            // 宿主在这几 tick 里可能又动了：按当前边界重新吸附
+            // 宿主在这几 tick 里可能又动了：按当前边界重新吸附（顶上没空间了就换地方，别把猫头鹰吸出屏幕外）
+            if (now.Top < _owlSize.Height + 4) { Retarget(snap); return; }
             var range = _calc.XRange(now, _owlSize.Width)!.Value;
             double x = Math.Clamp(_target.Pos.X, range.min, range.max);
             MoveTo(x, now.Top - _owlSize.Height + PositionCalculator.EdgeOverlapDip);
@@ -143,66 +275,146 @@ namespace EnchantedDesktop.Owl.Behavior
             _perchBounds = now;
             _state = State.Perched;
             _stateTicks = 0;
+            _settleTicks = 0;            // 触发降落下沉缓冲
+            _taskbarUpgradeTicks = 0;
             _nextActionTicks = NewActionDelay();
             _animator.Play("perch");
             _window.SetFacing(true);
         }
 
-        // --- 栖息：跟随慢速移动；快速拖动/消失/被遮挡 → 起飞；闲时眨眼歪头 ---
+        // --- 栖息：分级反应 + 跟随 + 闲时小动作/打盹 ---
         private void TickPerched(DesktopSnapshot snap)
         {
             if (!TryHostBounds(snap, _perchHwnd, out var now)) { TakeOff(); return; }
 
             double dx = now.Left - _perchBounds.Left, dy = now.Top - _perchBounds.Top;
-            if (Math.Abs(dx) > FastMovePerTick || Math.Abs(dy) > FastMovePerTick) { TakeOff(); return; }
 
-            if (snap.IsOccludedAt(_perchHwnd, _pos.X + _owlSize.Width / 2, now.Top - 1)) { TakeOff(); return; }
+            // B：快速移动升级制——先展翅警示（仍跟随），累计够多才起飞；
+            // 累计跨越零散静止拍（拖动换手），真正安静下来几拍才清零
+            bool fast = Math.Abs(dx) > FastMovePerTick || Math.Abs(dy) > FastMovePerTick;
+            if (fast)
+            {
+                Wake();
+                _calmTicks = 0;
+                if (++_fastTicks > FastTakeoffTicks) { TakeOff(); return; }
+                if (_fastTicks == 1) _idlePlan = new List<(string anim, int dur)>();   // 打断小动作
+                _animator.Play("flap");
+            }
+            else if (_fastTicks > 0)
+            {
+                if (++_calmTicks >= CalmResetTicks)
+                {
+                    _fastTicks = 0;
+                    _animator.Play("perch");    // 只是晃了一下：收翅继续待着
+                }
+            }
+
+            // B：遮挡分级——身体覆盖区采样（任务栏宿主在 IsOccludedAt 里豁免）
+            if (IsBodyOccluded(snap, now)) { TakeOff(); return; }
+
+            // 用户把窗口拖高到屏幕顶：顶上已站不下 → 起飞（否则会跟着宿主爬出屏幕）
+            if (now.Top < _owlSize.Height + 4) { TakeOff(); return; }
 
             if (dx != 0 || dy != 0)
             {
+                Wake();   // 慢速移动同样打断打盹并清零静止计时
                 var range = _calc.XRange(now, _owlSize.Width);
                 if (range == null) { TakeOff(); return; }   // 窗口被压得太窄，站不下了
                 _pos.X = Math.Clamp(_pos.X + dx, range.Value.min, range.Value.max);
-                _pos.Y += dy;
+                _pos.Y = Math.Max(_minY, _pos.Y + dy);      // 跟随也不许越过工作区顶
                 ApplyPos();
             }
             _perchBounds = now;
 
-            if (_idlePlan.Count > 0)
+            // 任务栏只是临时落脚：定期看看有没有可用的窗口落点，有就搬过去
+            if (_perchHwnd == IntPtr.Zero && ++_taskbarUpgradeTicks >= TaskbarUpgradeEveryTicks)
             {
-                if (--_idleTicks <= 0) AdvanceIdle();
+                _taskbarUpgradeTicks = 0;
+                if (_calc.TryFindWindowPerch(snap, _owlSize.Width, _owlSize.Height, IntPtr.Zero, out var better))
+                {
+                    _target = better;
+                    _avoidHwnd = IntPtr.Zero;
+                    _drowsing = false;
+                    _stillSec = 0;
+                    _state = State.Flying;
+                    _stateTicks = 0;
+                    _gliding = false;
+                    _glideSwitchTicks = 0;
+                    _animator.Play("flap");
+                    return;
+                }
             }
-            else if (--_nextActionTicks <= 0)
+
+            // C：降落后的轻微下沉缓冲；D：打盹的缓慢呼吸起伏（都只影响显示，不进逻辑坐标）
+            if (_settleTicks < SettleTicks)
             {
-                StartIdleAction();
+                _settleTicks++;
+                _cushion = Math.Sin(_settleTicks / (double)SettleTicks * Math.PI) * 2;
+            }
+            else if (_drowsing)
+            {
+                _breathPhase += _dt * 2 * Math.PI / BreathPeriodSec;
+                _cushion = Math.Sin(_breathPhase) * BreathAmpDip;
+            }
+            else if (_cushion != 0) { _cushion = 0; }
+            ApplyPos();
+
+            // D：静止计时 → 打盹；打盹期间不做待机小动作，只闭眼呼吸。
+            // 小动作还在播（理毛/歪头）时等它播完再睡，不做"理毛理到一半睡着"
+            _stillSec += _dt;
+            _secSincePreen += _dt;
+            if (!_drowsing && _idlePlan.Count == 0 && _stillSec >= DrowseAfterSec)
+            {
+                _drowsing = true;
+                _breathPhase = 0;
+                _idlePlan = new List<(string anim, int dur)>();   // 打断进行中的小动作
+                _animator.Play("blink");
+            }
+
+            if (!_drowsing)
+            {
+                if (_idlePlan.Count > 0)
+                {
+                    if (--_idleTicks <= 0) AdvanceIdle();
+                }
+                else if (--_nextActionTicks <= 0)
+                {
+                    StartIdleAction();
+                }
             }
         }
 
-        // --- 起飞：上扬一小段，落定后立刻重找落点（暂时避开刚离开的宿主）---
+        // --- 起飞：进入稳定期（上扬+横漂），暂时避开刚离开的宿主 ---
         private void TakeOff()
         {
             _avoidHwnd = _perchHwnd;
+            _awayFrom = _perchHwnd == IntPtr.Zero
+                ? new Point(_pos.X + _owlSize.Width / 2, _pos.Y)
+                : new Point(_perchBounds.Left + _perchBounds.Width / 2,
+                            _perchBounds.Top + _perchBounds.Height / 2);
             _perchHwnd = IntPtr.Zero;
             _idlePlan = new List<(string anim, int dur)>();
-            _state = State.Leaving;
+            _fastTicks = 0;
+            _calmTicks = 0;
+            _occludeTicks = 0;
+            _settleTicks = 0;
+            _cushion = 0;
+            _gliding = false;
+            _drowsing = false;
+            _stillSec = 0;
+            _state = State.Recovering;
             _stateTicks = 0;
             _animator.Play("flap");
         }
 
-        private void TickLeaving(DesktopSnapshot snap)
+        // D：醒来——宿主动了/受惊等；复位打盹视觉，静止计时从头攒
+        private void Wake()
         {
-            _animator.Play("flap");
-            _stateTicks++;
-            MoveTo(_pos.X, Math.Max(_minY, _pos.Y - 3));   // 一下一下往上蹿
-
-            if (_stateTicks < LeaveTicks) return;
-
-            if (_calc.TryFindPerch(snap, _owlSize.Width, _owlSize.Height, _avoidHwnd, out _target))
-                _state = State.Flying;
-            else
-                _state = State.Waiting;
-            _stateTicks = 0;
-            _avoidHwnd = IntPtr.Zero;
+            _stillSec = 0;
+            if (!_drowsing) return;
+            _drowsing = false;
+            _breathPhase = 0;
+            _animator.Play("perch");
         }
 
         private void Retarget(DesktopSnapshot snap)
@@ -215,15 +427,37 @@ namespace EnchantedDesktop.Owl.Behavior
             }
             else
             {
-                _state = State.Waiting;
+                _state = State.Returning;
             }
             _stateTicks = 0;
+            _gliding = false;
+        }
+
+        // --- B：身体覆盖检测——沿窗沿取翼/中/翼三点；整行被盖立刻走，中心被盖宽限几拍，边缘擦过容忍 ---
+        private bool IsBodyOccluded(DesktopSnapshot snap, Rect host)
+        {
+            double y = host.Top - 1;
+            double w = _owlSize.Width;
+            bool left = snap.IsOccludedAt(_perchHwnd, _pos.X + w * 0.25, y);
+            bool mid = snap.IsOccludedAt(_perchHwnd, _pos.X + w * 0.5, y);
+            bool right = snap.IsOccludedAt(_perchHwnd, _pos.X + w * 0.75, y);
+
+            if (left && mid && right) return true;
+            if (mid) return ++_occludeTicks >= OccludeGraceTicks;
+            _occludeTicks = 0;
+            return false;
         }
 
         // --- 待机小动作 ---
         private void StartIdleAction()
         {
-            if (_rnd.NextDouble() < 0.55)
+            // D：理毛是难得的大动作——距上次够久才可能触发（约 1/3 概率），否则普通眨眼/歪头
+            if (_secSincePreen >= PreenMinGapSec && _rnd.NextDouble() < 0.35)
+            {
+                _secSincePreen = 0;
+                _idlePlan = new List<(string anim, int dur)> { ("preen", PreenLoops * PreenLoopTicks), ("perch", 0) };
+            }
+            else if (_rnd.NextDouble() < 0.55)
                 _idlePlan = new List<(string anim, int dur)> { ("blink", BlinkTicks), ("perch", 0) };
             else
             {
@@ -257,6 +491,18 @@ namespace EnchantedDesktop.Owl.Behavior
         private int NewActionDelay() => 120 + _rnd.Next(180);   // 4~10 秒
 
         // --- 小工具 ---
+        private Point HoverPoint() => new(
+            _home.X + Math.Sin(_hoverPhase * 0.7) * 10,
+            Math.Max(_minY, _home.Y - HoverHeightDip + Math.Sin(_hoverPhase) * 12));
+
+        // 以身体中心对准目标方向；小偏差不翻面（防抖）
+        private void FaceTowards(double x)
+        {
+            double dx = x - (_pos.X + _owlSize.Width / 2);
+            if (dx > 4) _window.SetFacing(true);
+            else if (dx < -4) _window.SetFacing(false);
+        }
+
         private void MoveTo(double x, double y)
         {
             _pos = new Point(x, y);
@@ -266,19 +512,21 @@ namespace EnchantedDesktop.Owl.Behavior
         private void ApplyPos()
         {
             _window.Left = _pos.X;
-            _window.Top = _pos.Y;
+            _window.Top = _pos.Y + _cushion;   // 视觉垂直偏移只改显示，不影响逻辑坐标
         }
 
-        private bool StepTowards(Point target)
+        // 位移 = 速度(DIP/秒) × 实际 Δt；跨负载稳定。返回是否已到达。
+        private bool StepTowards(Point target, double speedDipPerSec)
         {
             var v = target - _pos;
             double dist = v.Length;
-            if (dist <= FlySpeedPerTick)
+            double step = Math.Max(speedDipPerSec * _dt, 0.01);
+            if (dist <= step)
             {
                 MoveTo(target.X, target.Y);
                 return true;
             }
-            MoveTo(_pos.X + v.X / dist * FlySpeedPerTick, _pos.Y + v.Y / dist * FlySpeedPerTick);
+            MoveTo(_pos.X + v.X / dist * step, _pos.Y + v.Y / dist * step);
             return false;
         }
 

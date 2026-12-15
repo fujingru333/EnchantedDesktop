@@ -39,13 +39,7 @@ namespace EnchantedDesktop.Desktop
         /// 选点时就查遮挡（WINTER_IS_COMING 同款）：落在被前排盖住的窗口上会立刻触发起飞，白闪。</summary>
         public bool TryFindPerch(DesktopSnapshot snap, double owlW, double owlH, IntPtr? avoid, out PerchSpot spot)
         {
-            // 1) 前台窗口优先
-            var fg = snap.ByHwnd(snap.Foreground);
-            if (fg != null && TryWindowPerch(fg, snap, owlW, owlH, avoid, out spot)) return true;
-
-            // 2) 其他可见普通窗口（Z 序靠前的优先）
-            foreach (var w in snap.Windows)
-                if (TryWindowPerch(w, snap, owlW, owlH, avoid, out spot)) return true;
+            if (TryFindWindowPerch(snap, owlW, owlH, avoid, out spot)) return true;
 
             // 3) 任务栏（贴底顶边，水平取工作区中间）
             if (snap.TaskbarTopDip is double tb)
@@ -57,6 +51,21 @@ namespace EnchantedDesktop.Desktop
                                      new Rect(wa.Left, tb, wa.Width, 2));
                 return true;
             }
+
+            spot = default;
+            return false;
+        }
+
+        /// <summary>只找窗口落点（前台 → Z 序），不含任务栏兜底。任务栏栖息升级检查用。</summary>
+        public bool TryFindWindowPerch(DesktopSnapshot snap, double owlW, double owlH, IntPtr? avoid, out PerchSpot spot)
+        {
+            // 1) 前台窗口优先
+            var fg = snap.ByHwnd(snap.Foreground);
+            if (fg != null && TryWindowPerch(fg, snap, owlW, owlH, avoid, out spot)) return true;
+
+            // 2) 其他可见普通窗口（Z 序靠前的优先）
+            foreach (var w in snap.Windows)
+                if (TryWindowPerch(w, snap, owlW, owlH, avoid, out spot)) return true;
 
             spot = default;
             return false;

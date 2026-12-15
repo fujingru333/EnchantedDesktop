@@ -1,8 +1,9 @@
 <Window x:Class="EnchantedDesktop.Owl.Views.OwlWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:v="clr-namespace:EnchantedDesktop.Owl.Views"
         Title="猫头鹰"
-        Width="72.5" Height="67.5"
+        Width="130" Height="130"
         ResizeMode="NoResize"
         WindowStyle="None"
         AllowsTransparency="True"
@@ -11,18 +12,21 @@
         ShowInTaskbar="False"
         ShowActivated="False"
         Cursor="Hand"
+        MouseLeftButtonDown="OwlWindow_MouseLeftButtonDown"
         MouseDoubleClick="OwlWindow_MouseDoubleClick">
 
     <Grid>
-        <!-- 所有动画帧统一 145×135 画布（显示尺寸的 2 倍），同裁剪同缩放入库，换帧不抖动；
-             Stretch=Uniform 且窗口比例与画布一致，画面恰好铺满 -->
-        <Image x:Name="Bird" Source="/Assets/Owls/Owl01/owl_perch.png"
+        <!-- 所有动画帧统一 260×260 画布（显示尺寸的 2 倍），同裁剪同缩放入库，换帧不抖动；
+             站立系帧脚底锚定 y=257、飞行系帧锚定画布中心，窗口比例与画布一致恰好铺满。
+             Stretch=Uniform 且窗口比例与画布一致，画面恰好铺满。
+             AlphaHitImage：只有身体轮廓的实心像素拦截鼠标，透明留白处点击穿透到身后的界面 -->
+        <v:AlphaHitImage x:Name="Bird" Source="/Assets/Owls/Owl01/owl_perch.png"
                Stretch="Uniform"
                RenderOptions.BitmapScalingMode="HighQuality">
-            <Image.RenderTransform>
+            <v:AlphaHitImage.RenderTransform>
                 <!-- 素材一律朝右；向左飞时 ScaleX=-1 水平镜像 -->
                 <ScaleTransform x:Name="Flip" />
-            </Image.RenderTransform>
-        </Image>
+            </v:AlphaHitImage.RenderTransform>
+        </v:AlphaHitImage>
     </Grid>
 </Window>
