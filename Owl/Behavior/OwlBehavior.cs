@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO;
 using System.Windows;
 using System.Windows.Media;
 using EnchantedDesktop.Desktop;
@@ -108,6 +109,10 @@ namespace EnchantedDesktop.Owl.Behavior
         private const int PreenLoops = 2;           // 理毛播放轮数
         private const int PreenLoopTicks = 20;      // 一轮的 tick 数（5 帧 × 4 tick/帧）
 
+        // 信纸卡片：信封点击的反馈。不自动关——点卡片本体收起，猫头鹰起飞时收走
+        private Views.LetterWindow? _letter;
+        private long _lastEnvelopePokeMs = long.MinValue / 2;   // 双击连发 down/down/DoubleClick，400ms 内按一次算
+
         public OwlBehavior(Views.OwlWindow window)
         {
             _window = window;
@@ -122,6 +127,7 @@ namespace EnchantedDesktop.Owl.Behavior
             _minY = work.Top + 4;
             _animator.Play("flap");
             _window.Startled += OnStartled;   // 用户点击/拖拽猫头鹰 → 受惊飞走
+            _window.EnvelopePoked += OnEnvelopePoked;   // 点击信封 → 开/关信纸（不惊飞）
         }
 
         // 受惊：只在"停稳"或"悬停/正在落"时逃离；飞行途中点了不重置轨迹。
@@ -135,6 +141,58 @@ namespace EnchantedDesktop.Owl.Behavior
             }
             if (_state is State.Perched or State.Waiting or State.FindingPerch) TakeOff();
         }
+
+        // --- 信封点击：开/关信纸卡片。不惊飞；打盹中点信封也不叫醒（梦里的信） ---
+        private void OnEnvelopePoked()
+        {
+            long now = _clock.ElapsedMilliseconds;
+            if (now - _lastEnvelopePokeMs < 400) return;
+            _lastEnvelopePokeMs = now;
+
+            if (_letter != null && _letter.IsLoaded)   // 已开 → 再点信封 = 收起
+            {
+                _letter.FadeClose();
+                _letter = null;
+                return;
+            }
+            _letter = new Views.LetterWindow();
+            _letter.ShowLetter(LetterText(), BeakAnchor());
+        }
+
+        // 卡片锚点：喙的那一侧（朝右弹右侧、朝左弹左侧），高度取头部一带；最终位置由卡片按实测尺寸夹回工作区
+        private Point BeakAnchor()
+        {
+            double x = _window.FacingRight ? _pos.X + _owlSize.Width + 2 : _pos.X - 296;
+            double y = _pos.Y + _owlSize.Height * 0.30;
+            return new Point(x, y);
+        }
+
+        // 信内容：exe 旁的 letter.txt（用户可随时编辑，每次点信封都读最新）；
+        // 没有就把种子默认信写进去（用户由此发现可编辑文件），再展示它
+        private static string LetterText()
+        {
+            try
+            {
+                string p = Path.Combine(AppContext.BaseDirectory, "letter.txt");
+                if (File.Exists(p))
+                {
+                    string t = File.ReadAllText(p).Trim();
+                    if (t.Length > 0) return t;
+                }
+                File.WriteAllText(p, DefaultLetter);
+                return DefaultLetter;
+            }
+            catch
+            {
+                return DefaultLetter;   // 磁盘不可写等极端情况：内存默认信兜底
+            }
+        }
+
+        private const string DefaultLetter =
+            "恭喜你发现这封信！\n\n" +
+            "本次投递由猫头鹰包邮送达，咕咕。\n" +
+            "（发件人拒绝透露身份，信封上只留了几枚爪印。）\n\n" +
+            "编辑程序旁边的 letter.txt，就能改这页信纸的内容。";
 
         public void Tick()
         {
@@ -152,6 +210,13 @@ namespace EnchantedDesktop.Owl.Behavior
                 case State.FindingPerch: TickFindingPerch(snap); break;
                 case State.Perched: TickPerched(snap); break;
                 case State.Returning: TickReturning(snap); break;
+            }
+
+            // 离地飞行中信纸还开着 → 收走（卡片不追着飞）
+            if (_letter != null && _state is State.Flying or State.Returning or State.Recovering)
+            {
+                _letter.FadeClose();
+                _letter = null;
             }
             _animator.Tick();
         }

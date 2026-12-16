@@ -91,18 +91,40 @@ namespace EnchantedDesktop.Owl.Views
         // 朝向：帧素材一律朝右，向左移动时水平镜像
         internal void SetFacing(bool facingRight) => Flip.ScaleX = facingRight ? 1 : -1;
 
+        /// <summary>当前朝向（信纸卡片弹在喙的那一侧要用）。</summary>
+        internal bool FacingRight => Flip.ScaleX > 0;
+
         /// <summary>用户点了/按住拖了猫头鹰 → 受惊飞走（行为层订阅）。Ctrl+双击仍是关闭。</summary>
         internal event Action? Startled;
 
+        /// <summary>点了信封 → 不惊飞，由行为层展示/收起信纸卡片。</summary>
+        internal event Action? EnvelopePoked;
+
         private void RaiseStartled() => Startled?.Invoke();
 
-        private void OwlWindow_MouseLeftButtonDown(object sender, MouseButtonEventArgs e) => RaiseStartled();
+        // 窗口坐标 DIP → 当前帧画布像素（与 HitTestPhysical 同款换算，含朝向镜像）→ 是否信封
+        private bool HitEnvelope(Point winPos)
+        {
+            var (cw, ch) = Bird.MaskSize;
+            if (cw == 0 || ActualWidth < 1 || ActualHeight < 1) return false;
+            int px = (int)(winPos.X / ActualWidth * cw);
+            int py = (int)(winPos.Y / ActualHeight * ch);
+            if (Flip.ScaleX < 0) px = cw - 1 - px;
+            return Bird.IsEnvelope(px, py);
+        }
+
+        private void OwlWindow_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+        {
+            if (HitEnvelope(e.GetPosition(this))) { EnvelopePoked?.Invoke(); return; }
+            RaiseStartled();
+        }
 
         // 临时开发用：Ctrl+双击关闭（防止误触；阶段五/六换成托盘控制）。
         private void OwlWindow_MouseDoubleClick(object sender, MouseButtonEventArgs e)
         {
-            if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control)) Close();
-            else RaiseStartled();
+            if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control)) { Close(); return; }
+            if (HitEnvelope(e.GetPosition(this))) { EnvelopePoked?.Invoke(); return; }   // 信封上双击也按开/关信处理
+            RaiseStartled();
         }
     }
 }
