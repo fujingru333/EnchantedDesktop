@@ -274,11 +274,6 @@ namespace EnchantedDesktop.Owl.Behavior
         private void EnterFlying()
         {
             _motion = new OwlMotion(_pos, _target.Pos, _minY, SystemParameters.WorkArea, _rnd);
-            System.IO.File.AppendAllText(   // TODO 临时探针：验证后删除
-                System.IO.Path.Combine(System.IO.Path.GetTempPath(), "owl_fly.log"),
-                string.Format("{0:HH:mm:ss.fff} ENTER from=({1:F0},{2:F0}) to=({3:F0},{4:F0}) c1=({5:F0},{6:F0}) c2=({7:F0},{8:F0}) len={9:F0}\r\n",
-                    DateTime.Now, _pos.X, _pos.Y, _target.Pos.X, _target.Pos.Y,
-                    _motion.Ctrl1.X, _motion.Ctrl1.Y, _motion.Ctrl2.X, _motion.Ctrl2.Y, _motion.Length));
             _flightS = 0;
             _gliding = false;
             _glideSwitchTicks = 0;
