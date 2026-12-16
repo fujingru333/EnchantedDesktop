@@ -115,11 +115,14 @@ namespace EnchantedDesktop.Owl.Views
 
         private void OwlWindow_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
         {
+            // Ctrl 按住时不惊飞：等双击判定收归 MouseDoubleClick 的 Close()，
+            // 否则双击第一击先惊飞、猫头鹰飞走、第二击落空，收回永远不生效
+            if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control)) return;
             if (HitEnvelope(e.GetPosition(this))) { EnvelopePoked?.Invoke(); return; }
             RaiseStartled();
         }
 
-        // 临时开发用：Ctrl+双击关闭（防止误触；阶段五/六换成托盘控制）。
+        // Ctrl+双击 = 收回猫头鹰（托盘可再放出；退出程序只走托盘菜单，防误触杀程序）。
         private void OwlWindow_MouseDoubleClick(object sender, MouseButtonEventArgs e)
         {
             if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control)) { Close(); return; }

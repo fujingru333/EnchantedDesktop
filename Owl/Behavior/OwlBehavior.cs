@@ -128,6 +128,14 @@ namespace EnchantedDesktop.Owl.Behavior
             _animator.Play("flap");
             _window.Startled += OnStartled;   // 用户点击/拖拽猫头鹰 → 受惊飞走
             _window.EnvelopePoked += OnEnvelopePoked;   // 点击信封 → 开/关信纸（不惊飞）
+            _window.Closed += OnWindowClosed;   // 收回/退出：信纸卡不该比猫头鹰活得久
+        }
+
+        // 猫头鹰窗口被收回（Ctrl双击/托盘）或程序退出：立即关掉自己名下的信纸卡
+        private void OnWindowClosed(object? sender, EventArgs e)
+        {
+            _letter?.Close();
+            _letter = null;
         }
 
         // 受惊：只在"停稳"或"悬停/正在落"时逃离；飞行途中点了不重置轨迹。
