@@ -1,3 +1,4 @@
+using System;
 using System.Windows;
 
 namespace EnchantedDesktop.Desktop
@@ -20,18 +21,28 @@ namespace EnchantedDesktop.Desktop
     /// <summary>
     /// 停留点优选（阶段三）。优先级（设计基线）：前台窗口 → 其他可见普通窗口（Z 序）→ 任务栏 → 无（等待）。
     /// 硬规则：顶边左右留边距；右侧避开标题栏按钮区（约 130 DIP）；宿主顶边上方要有容纳猫头鹰的空间。
+    /// 落点随意性：选中的停留面上，水平位置在可用区间内均匀随机（同一次飞行定死，不同次各不相同）。
     /// </summary>
     public sealed class PositionCalculator
     {
+        private readonly Random _rnd = new();
+
         public const double LeftMarginDip = 20;
         public const double ButtonZoneDip = 130;   // 最小化/最大化/关闭按钮 + 余量
         public const double EdgeOverlapDip = 1.5;  // 爪子稍微搭在窗沿上
 
-        /// <summary>宿主顶边允许猫头鹰左上角 x 的区间；放不下返回 null。</summary>
-        public (double min, double max)? XRange(Rect host, double owlWidth)
+        /// <summary>宿主顶边允许猫头鹰左上角 x 的区间；放不下返回 null。
+        /// 窗口宿主：左右边距 + 右侧避开标题栏按钮区；任务栏宿主（无标题栏按钮）：只留 8 DIP 屏边距。
+        /// 选点（TryFindPerch）与落点吸附/跟随（OwlBehavior）都用它，保证两侧口径一致。</summary>
+        public (double min, double max)? XRange(Rect host, double owlW, bool isTaskbar = false)
         {
+            if (isTaskbar)
+            {
+                double lo = host.Left + 8, hi = host.Right - owlW - 8;
+                return hi >= lo ? (lo, hi) : null;
+            }
             double min = host.Left + LeftMarginDip;
-            double max = host.Right - ButtonZoneDip - owlWidth;
+            double max = host.Right - ButtonZoneDip - owlW;
             return max >= min ? (min, max) : null;
         }
 
@@ -41,11 +52,12 @@ namespace EnchantedDesktop.Desktop
         {
             if (TryFindWindowPerch(snap, owlW, owlH, avoid, out spot)) return true;
 
-            // 3) 任务栏（贴底顶边，水平取工作区中间）
+            // 3) 任务栏（贴底顶边，水平在工作区内随机——落点随意性）
             if (snap.TaskbarTopDip is double tb)
             {
                 var wa = SystemParameters.WorkArea;
-                double x = wa.Left + (wa.Width - owlW) / 2;
+                var range = XRange(new Rect(wa.Left, tb, wa.Width, 2), owlW, isTaskbar: true)!.Value;
+                double x = range.min + (range.max - range.min) * _rnd.NextDouble();
                 spot = new PerchSpot(IntPtr.Zero,
                                      new Point(x, tb - owlH + EdgeOverlapDip),
                                      new Rect(wa.Left, tb, wa.Width, 2));
@@ -87,7 +99,7 @@ namespace EnchantedDesktop.Desktop
         private PerchSpot OnWindow(PerchWindow w, double owlW, double owlH)
         {
             var (min, max) = XRange(w.Bounds, owlW)!.Value;
-            double x = (min + max) / 2;   // 可用区间正中，离按钮区和左右边缘都远
+            double x = min + (max - min) * _rnd.NextDouble();   // 可用区间内均匀随机（左右避开边距/按钮区不变）
             return new PerchSpot(w.Hwnd,
                                  new Point(x, w.Bounds.Top - owlH + EdgeOverlapDip),
                                  w.Bounds);

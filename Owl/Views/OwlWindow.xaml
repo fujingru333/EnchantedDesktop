@@ -22,9 +22,11 @@
              AlphaHitImage：只有身体轮廓的实心像素拦截鼠标，透明留白处点击穿透到身后的界面 -->
         <v:AlphaHitImage x:Name="Bird" Source="/Assets/Owls/Owl01/owl_perch.png"
                Stretch="Uniform"
+               RenderTransformOrigin="0.5,0.5"
                RenderOptions.BitmapScalingMode="HighQuality">
             <v:AlphaHitImage.RenderTransform>
-                <!-- 素材一律朝右；向左飞时 ScaleX=-1 水平镜像 -->
+                <!-- 素材一律朝右；向左飞时 ScaleX=-1 水平镜像。
+                     必须绕自身中心镜像（0.5,0.5）：默认原点是元素左上角，镜像会把整只鸟翻到窗口外，左飞全程不可见 -->
                 <ScaleTransform x:Name="Flip" />
             </v:AlphaHitImage.RenderTransform>
         </v:AlphaHitImage>
