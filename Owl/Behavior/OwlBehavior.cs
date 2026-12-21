@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.IO;
 using System.Windows;
 using System.Windows.Media;
 using EnchantedDesktop.Desktop;
@@ -109,9 +108,11 @@ namespace EnchantedDesktop.Owl.Behavior
         private const int PreenLoops = 2;           // 理毛播放轮数
         private const int PreenLoopTicks = 20;      // 一轮的 tick 数（5 帧 × 4 tick/帧）
 
-        // 信纸卡片：信封点击的反馈。不自动关——点卡片本体收起，猫头鹰起飞时收走
+        // 单词卡：信封点击的反馈。不自动关——点卡片本体收起，猫头鹰起飞时收走
         private Views.LetterWindow? _letter;
         private long _lastEnvelopePokeMs = long.MinValue / 2;   // 双击连发 down/down/DoubleClick，400ms 内按一次算
+        // 词库 + 学习进度（exe 旁 words.csv / words.txt / progress.txt，每次点信封现读，改完即生效）
+        private readonly WordDeck _deck = new(AppContext.BaseDirectory);
 
         public OwlBehavior(Views.OwlWindow window)
         {
@@ -127,7 +128,7 @@ namespace EnchantedDesktop.Owl.Behavior
             _minY = work.Top + 4;
             _animator.Play("flap");
             _window.Startled += OnStartled;   // 用户点击/拖拽猫头鹰 → 受惊飞走
-            _window.EnvelopePoked += OnEnvelopePoked;   // 点击信封 → 开/关信纸（不惊飞）
+            _window.EnvelopePoked += OnEnvelopePoked;   // 点击信封 → 开/关单词卡（不惊飞）
             _window.Closed += OnWindowClosed;   // 收回/退出：信纸卡不该比猫头鹰活得久
         }
 
@@ -150,7 +151,7 @@ namespace EnchantedDesktop.Owl.Behavior
             if (_state is State.Perched or State.Waiting or State.FindingPerch) TakeOff();
         }
 
-        // --- 信封点击：开/关信纸卡片。不惊飞；打盹中点信封也不叫醒（梦里的信） ---
+        // --- 信封点击：开/关单词卡。不惊飞；打盹中点信封也不叫醒（梦里的单词） ---
         private void OnEnvelopePoked()
         {
             long now = _clock.ElapsedMilliseconds;
@@ -164,7 +165,33 @@ namespace EnchantedDesktop.Owl.Behavior
                 return;
             }
             _letter = new Views.LetterWindow();
-            _letter.ShowLetter(LetterText(), BeakAnchor());
+            var entry = _deck.Next();   // 到期复习词优先，其次第一个新词
+            if (entry == null)          // 词库送完且无到期复习：一张说明卡
+            {
+                _letter.ShowLetter(NoMoreText, BeakAnchor());
+                return;
+            }
+            _letter.KnownPressed += OnCardKnown;
+            _letter.ReviewPressed += OnCardReview;
+            _letter.ShowWord(entry, BeakAnchor());
+        }
+
+        // 「认识了」：标记已认识（progress.txt），以后不再送这词
+        private void OnCardKnown(Views.LetterWindow card)
+        {
+            if (_letter != card || card.CurrentWord == null) return;
+            _deck.MarkKnown(card.CurrentWord.Word);
+            card.FadeClose();
+            _letter = null;
+        }
+
+        // 「继续复习」：记下到期时间（默认 15 分钟），到点点信封就再送这词
+        private void OnCardReview(Views.LetterWindow card)
+        {
+            if (_letter != card || card.CurrentWord == null) return;
+            _deck.ScheduleReview(card.CurrentWord.Word);
+            card.FadeClose();
+            _letter = null;
         }
 
         // 卡片锚点：喙的那一侧（朝右弹右侧、朝左弹左侧），高度取头部一带；最终位置由卡片按实测尺寸夹回工作区
@@ -175,32 +202,11 @@ namespace EnchantedDesktop.Owl.Behavior
             return new Point(x, y);
         }
 
-        // 信内容：exe 旁的 letter.txt（用户可随时编辑，每次点信封都读最新）；
-        // 没有就把种子默认信写进去（用户由此发现可编辑文件），再展示它
-        private static string LetterText()
-        {
-            try
-            {
-                string p = Path.Combine(AppContext.BaseDirectory, "letter.txt");
-                if (File.Exists(p))
-                {
-                    string t = File.ReadAllText(p).Trim();
-                    if (t.Length > 0) return t;
-                }
-                File.WriteAllText(p, DefaultLetter);
-                return DefaultLetter;
-            }
-            catch
-            {
-                return DefaultLetter;   // 磁盘不可写等极端情况：内存默认信兜底
-            }
-        }
-
-        private const string DefaultLetter =
-            "恭喜你发现这封信！\n\n" +
-            "本次投递由猫头鹰包邮送达，咕咕。\n" +
-            "（发件人拒绝透露身份，信封上只留了几枚爪印。）\n\n" +
-            "编辑程序旁边的 letter.txt，就能改这页信纸的内容。";
+        // 词库送完的说明卡（没有新词、也没有到期复习时）
+        private const string NoMoreText =
+            "新词都送完啦，咕咕！\n\n" +
+            "点过「继续复习」的单词，到时间后点信封就会再送来。\n" +
+            "往程序旁边的 words.txt / words.csv 加几行词，猫头鹰马上再出门。";
 
         public void Tick()
         {

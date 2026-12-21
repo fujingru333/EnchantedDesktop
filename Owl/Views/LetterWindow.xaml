@@ -1,4 +1,4 @@
-<Window x:Class="EnchantedDesktop.Owl.Views.LetterWindow"
+﻿<Window x:Class="EnchantedDesktop.Owl.Views.LetterWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="信纸"
@@ -12,6 +12,38 @@
         ResizeMode="NoResize"
         Cursor="Hand"
         MouseLeftButtonDown="Letter_MouseLeftButtonDown">
+
+    <Window.Resources>
+        <!-- 蜡封按钮：奶油底棕字圆角，悬停/按下加深（按钮自身吃掉 MouseDown，不会触发点卡收起） -->
+        <Style x:Key="SealBtn" TargetType="Button">
+            <Setter Property="Background" Value="#FFF3E2"/>
+            <Setter Property="Foreground" Value="#7A5A32"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="Padding" Value="12,5"/>
+            <Setter Property="BorderBrush" Value="#D9BC8C"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="B" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1"
+                                CornerRadius="12" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="B" Property="Background" Value="#FFE9C8"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="B" Property="Background" Value="#F3DCB2"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
 
     <!-- 外层 Grid 留白给投影（BlurRadius 10 + ShadowDepth 2） -->
     <Grid x:Name="Root" Margin="14">
@@ -28,9 +60,24 @@
                 <DropShadowEffect BlurRadius="10" ShadowDepth="2" Opacity="0.35" Color="#66401E"/>
             </Border.Effect>
             <StackPanel>
-                <TextBlock Text="✉ 猫头鹰专送" FontSize="11" Foreground="#B08D57"/>
+                <!-- 字幕/按钮的中文一律在 .cs 构造函数里赋值：本机 XAML 编译管线会把含中文的字符串
+                     编成乱码（Title 实测 U+9167 U+7AF3），C# 字符串则正常 -->
+                <TextBlock x:Name="CaptionText" FontSize="11" Foreground="#B08D57"/>
                 <Rectangle Height="1" Fill="#EAD9B8" Margin="0,6,0,8"/>
+                <!-- 单词卡：单词大字 + 音标/释义/例句（空栏隐藏对应行）；纯信纸模式只填 BodyText -->
+                <TextBlock x:Name="WordText" FontSize="20" FontWeight="Bold" Foreground="#4A3620"
+                           TextTrimming="CharacterEllipsis" Visibility="Collapsed"/>
+                <TextBlock x:Name="PhoneticText" FontSize="12" Foreground="#A08454" Margin="0,2,0,0"
+                           Visibility="Collapsed"/>
                 <TextBlock x:Name="BodyText" TextWrapping="Wrap" FontSize="13" Foreground="#5A4632" LineHeight="20"/>
+                <TextBlock x:Name="ExampleText" TextWrapping="Wrap" FontSize="12" FontStyle="Italic"
+                           Foreground="#8A7250" LineHeight="18" Margin="0,8,0,0" Visibility="Collapsed"/>
+                <Rectangle Height="1" Fill="#EAD9B8" Margin="0,10,0,10"/>
+                <StackPanel Orientation="Horizontal" Margin="2,0,0,0">
+                    <Button x:Name="KnownBtn" Style="{StaticResource SealBtn}" Click="KnownBtn_Click"/>
+                    <Button x:Name="ReviewBtn" Style="{StaticResource SealBtn}"
+                            Margin="10,0,0,0" Click="ReviewBtn_Click"/>
+                </StackPanel>
                 <!-- 蜡封 -->
                 <Ellipse Width="14" Height="14" Fill="#C0392B" HorizontalAlignment="Right" Margin="0,10,2,0"
                          Stroke="#96281B" StrokeThickness="1"/>

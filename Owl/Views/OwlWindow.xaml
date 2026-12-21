@@ -1,4 +1,4 @@
-<Window x:Class="EnchantedDesktop.Owl.Views.OwlWindow"
+﻿<Window x:Class="EnchantedDesktop.Owl.Views.OwlWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:v="clr-namespace:EnchantedDesktop.Owl.Views"
