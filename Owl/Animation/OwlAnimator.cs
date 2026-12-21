@@ -25,6 +25,8 @@ namespace EnchantedDesktop.Owl.Animation
         private string _current = "";
         private int _tickInAnim;
         private string _lastApplied = "";
+        private double _swayAmp;   // 信封摆幅（度）：飞行 3 → 落地 0，逐 tick 平滑过渡
+        private int _swayPhase;    // 摆动相位独立计数，切动画不跳拍
 
         public OwlAnimator(Views.OwlWindow window)
         {
@@ -54,7 +56,7 @@ namespace EnchantedDesktop.Owl.Animation
             ShowFrame(_anims[name].Frames[0]);
         }
 
-        /// <summary>每个心跳 tick 调一次：推进帧序号。</summary>
+        /// <summary>每个心跳 tick 调一次：推进帧序号 + 信封轻摆。</summary>
         public void Tick()
         {
             if (_current == "") return;
@@ -62,6 +64,17 @@ namespace EnchantedDesktop.Owl.Animation
             int index = _tickInAnim / anim.TicksPerFrame % anim.Frames.Length;
             _tickInAnim++;
             ShowFrame(anim.Frames[index]);
+            SwayTick();
+        }
+
+        // 信封轻摆：只有飞行系动画摆（挂喙上随风晃），落地平滑收敛回 0；
+        // ±3° 很轻——在 20 来个物理像素大的信封上刚好是"活着"而不是"晃眼"
+        private void SwayTick()
+        {
+            bool flying = _current == "flap" || _current == "glide" || _current == "land";
+            _swayAmp += ((flying ? 3.0 : 0.0) - _swayAmp) * 0.12;
+            _swayPhase++;
+            _window.SwayEnvelope(_swayAmp * Math.Sin(_swayPhase * 0.5));
         }
 
         private void ShowFrame(string frame)
@@ -69,6 +82,7 @@ namespace EnchantedDesktop.Owl.Animation
             if (frame == _lastApplied) return;
             _lastApplied = frame;
             _window.ShowFrame(FrameStore.Get(frame));
+            _window.ShowEnvelope(frame);   // 信封叠层跟帧重摆锚点
         }
     }
 }

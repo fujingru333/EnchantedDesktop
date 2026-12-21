@@ -1,0 +1,47 @@
+<Window x:Class="EnchantedDesktop.Owl.Views.ImportWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Import Book"
+        Width="460" SizeToContent="Height"
+        WindowStartupLocation="CenterScreen"
+        WindowStyle="SingleBorderWindow"
+        ResizeMode="NoResize"
+        ShowInTaskbar="False"
+        Topmost="True"
+        Background="#FFF8EEDC"
+        AllowDrop="True" Drop="Window_Drop">
+
+    <!-- XAML keeps ASCII only: every user-visible Chinese string is assigned from the C#
+         constructor (this machine's XAML compile pipeline garbles Chinese literals). -->
+    <StackPanel Margin="16">
+        <TextBlock x:Name="HeadText" FontSize="16" FontWeight="Bold" Foreground="#4A3620"/>
+        <TextBlock x:Name="HintText" FontSize="11" Foreground="#A08454" TextWrapping="Wrap"
+                   Margin="0,4,0,10" LineHeight="17"/>
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <TextBlock x:Name="NameLabel" VerticalAlignment="Center" Margin="0,0,8,0"
+                       FontSize="13" Foreground="#5A4632"/>
+            <TextBox x:Name="BookNameBox" Grid.Column="1" Padding="6,4" FontSize="13"
+                     BorderBrush="#D9BC8C"/>
+        </Grid>
+        <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+            <Button x:Name="PickBtn" Click="PickBtn_Click" Padding="12,5" Cursor="Hand"/>
+            <TextBlock x:Name="FileText" VerticalAlignment="Center" Margin="10,0,0,0"
+                       Foreground="#8A7250" FontSize="12" TextTrimming="CharacterEllipsis" MaxWidth="330"/>
+        </StackPanel>
+        <TextBlock x:Name="PreviewHead" Margin="0,12,0,4" FontSize="12" Foreground="#5A4632"
+                   TextWrapping="Wrap" Visibility="Collapsed"/>
+        <ListBox x:Name="PreviewList" MaxHeight="150" FontSize="12" Foreground="#4A3620"
+                 BorderBrush="#D9BC8C" ScrollViewer.VerticalScrollBarVisibility="Auto"
+                 Visibility="Collapsed"/>
+        <TextBlock x:Name="StatusText" Margin="0,8,0,0" FontSize="12" Foreground="#B03030"
+                   TextWrapping="Wrap"/>
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+            <Button x:Name="ImportBtn" Click="ImportBtn_Click" Padding="14,5" Cursor="Hand" Margin="0,0,10,0"/>
+            <Button x:Name="CancelBtn" Click="CancelBtn_Click" Padding="14,5" Cursor="Hand"/>
+        </StackPanel>
+    </StackPanel>
+</Window>

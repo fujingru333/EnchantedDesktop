@@ -111,8 +111,16 @@ namespace EnchantedDesktop.Owl.Behavior
         // 单词卡：信封点击的反馈。不自动关——点卡片本体收起，猫头鹰起飞时收走
         private Views.LetterWindow? _letter;
         private long _lastEnvelopePokeMs = long.MinValue / 2;   // 双击连发 down/down/DoubleClick，400ms 内按一次算
-        // 词库 + 学习进度（exe 旁 words.csv / words.txt / progress.txt，每次点信封现读，改完即生效）
-        private readonly WordDeck _deck = new(AppContext.BaseDirectory);
+        private bool _cardGraded;   // 本卡是否已按过评价按钮（关卡时未评价 = 记 seen）
+        // 词库 + 学习进度（%LOCALAPPDATA%\EnchantedDesktop：词书 wordbooks\书名\words.txt，
+        // 学习记录 learning.db SQLite，每次点信封现读，改完即生效）；进程级单例，
+        // 与托盘菜单（词书切换/导入）共用，避免开两个 learning.db 句柄
+        private static readonly WordDeck _deck = WordDeck.Shared;
+
+        // 显式静态构造函数（哪怕空的）：去掉 beforefieldinit 的"懒到底"语义。
+        // 之前没有它，类型初始化被推迟到第一次读 _deck（首次点信封/开托盘菜单），
+        // 导致启动时既不播种内置词书、也不打开 learning.db，全堆在用户的第一次操作上
+        static OwlBehavior() { }
 
         public OwlBehavior(Views.OwlWindow window)
         {
@@ -158,40 +166,55 @@ namespace EnchantedDesktop.Owl.Behavior
             if (now - _lastEnvelopePokeMs < 400) return;
             _lastEnvelopePokeMs = now;
 
-            if (_letter != null && _letter.IsLoaded)   // 已开 → 再点信封 = 收起
+            if (_letter != null && _letter.IsLoaded)   // 已开 → 再点信封 = 收起（未评价 → Closed 里记 seen）
             {
-                _letter.FadeClose();
-                _letter = null;
+                _letter.FadeClose();   // 置空交给 Closed，别在评价与否的判断之前抢先 null
                 return;
             }
+            _cardGraded = false;
             _letter = new Views.LetterWindow();
+            _letter.Closed += OnLetterClosed;   // 关卡统一收尾：没评价过的单词按"看过一眼"记账
             var entry = _deck.Next();   // 到期复习词优先，其次第一个新词
             if (entry == null)          // 词库送完且无到期复习：一张说明卡
             {
                 _letter.ShowLetter(NoMoreText, BeakAnchor());
                 return;
             }
-            _letter.KnownPressed += OnCardKnown;
-            _letter.ReviewPressed += OnCardReview;
-            _letter.ShowWord(entry, BeakAnchor());
+            // 完成度脚注（当前词书名打头）；写库失败时换警告文案（数据可能没记上，得让用户知道）
+            var (total, known, dueNow) = _deck.Counts();
+            string book = _deck.ActiveBook;
+            string foot = _deck.SaveFailed
+                ? "⚠ 学习进度保存失败，这张卡的记录可能没写上"
+                : book.Length > 0
+                    ? $"{book} {known}/{total} · 待复习 {dueNow}"
+                    : $"词库 {known}/{total} · 待复习 {dueNow}";
+            _letter.Graded += OnCardGraded;
+            _letter.ShowWord(entry, foot, BeakAnchor());
         }
 
-        // 「认识了」：标记已认识（progress.txt），以后不再送这词
-        private void OnCardKnown(Views.LetterWindow card)
+        // 四档评价：记住了=梯子进一级/毕业；模糊=10min（梯子位保留）；不认识=5min 且梯子归零；跳过=推后 30min
+        private void OnCardGraded(Views.LetterWindow card)
         {
             if (_letter != card || card.CurrentWord == null) return;
-            _deck.MarkKnown(card.CurrentWord.Word);
-            card.FadeClose();
-            _letter = null;
+            _cardGraded = true;
+            var word = card.CurrentWord.Word;
+            switch (card.LastGrade)
+            {
+                case Views.CardGrade.Remembered: _deck.Remembered(word); break;
+                case Views.CardGrade.Fuzzy: _deck.Fuzzy(word); break;
+                case Views.CardGrade.Unknown: _deck.Unknown(word); break;
+                case Views.CardGrade.Skip: _deck.Skipped(word); break;
+            }
+            card.FadeClose();   // 置空交给 Closed
         }
 
-        // 「继续复习」：记下到期时间（默认 15 分钟），到点点信封就再送这词
-        private void OnCardReview(Views.LetterWindow card)
+        // 卡片关了（评价关/点本体收/飞走收/程序退）：没评价过的单词按 seen 记账（推后 30min 再见）
+        private void OnLetterClosed(object? sender, EventArgs e)
         {
-            if (_letter != card || card.CurrentWord == null) return;
-            _deck.ScheduleReview(card.CurrentWord.Word);
-            card.FadeClose();
-            _letter = null;
+            if (sender is not Views.LetterWindow card) return;
+            if (!_cardGraded && card.CurrentWord != null)
+                _deck.MarkSeen(card.CurrentWord.Word);
+            if (_letter == card) _letter = null;
         }
 
         // 卡片锚点：喙的那一侧（朝右弹右侧、朝左弹左侧），高度取头部一带；最终位置由卡片按实测尺寸夹回工作区
@@ -205,8 +228,8 @@ namespace EnchantedDesktop.Owl.Behavior
         // 词库送完的说明卡（没有新词、也没有到期复习时）
         private const string NoMoreText =
             "新词都送完啦，咕咕！\n\n" +
-            "点过「继续复习」的单词，到时间后点信封就会再送来。\n" +
-            "往程序旁边的 words.txt / words.csv 加几行词，猫头鹰马上再出门。";
+            "评过「记住了/有点模糊/不认识」的单词，到时间后点信封就会再送来。\n" +
+            "这本词书送完了：右键托盘图标可以换一本词书，或用「导入词库…」加新词。";
 
         public void Tick()
         {
@@ -226,12 +249,9 @@ namespace EnchantedDesktop.Owl.Behavior
                 case State.Returning: TickReturning(snap); break;
             }
 
-            // 离地飞行中信纸还开着 → 收走（卡片不追着飞）
+            // 离地飞行中信纸还开着 → 收走（卡片不追着飞）；置空与 seen 记账都在 Closed 里做
             if (_letter != null && _state is State.Flying or State.Returning or State.Recovering)
-            {
                 _letter.FadeClose();
-                _letter = null;
-            }
             _animator.Tick();
         }
 

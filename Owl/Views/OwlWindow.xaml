@@ -15,20 +15,31 @@
         MouseLeftButtonDown="OwlWindow_MouseLeftButtonDown"
         MouseDoubleClick="OwlWindow_MouseDoubleClick">
 
-    <Grid>
+    <Grid RenderTransformOrigin="0.5,0.5">
+        <!-- 镜像放在容器层：鸟和信封叠层一起翻转。
+             必须绕自身中心镜像（0.5,0.5）：默认原点是元素左上角，镜像会把整只鸟翻到窗口外，左飞全程不可见 -->
+        <Grid.RenderTransform>
+            <ScaleTransform x:Name="Flip" />
+        </Grid.RenderTransform>
+
         <!-- 所有动画帧统一 260×260 画布（显示尺寸的 2 倍），同裁剪同缩放入库，换帧不抖动；
              站立系帧脚底锚定 y=257、飞行系帧锚定画布中心，窗口比例与画布一致恰好铺满。
              Stretch=Uniform 且窗口比例与画布一致，画面恰好铺满。
              AlphaHitImage：只有身体轮廓的实心像素拦截鼠标，透明留白处点击穿透到身后的界面 -->
         <v:AlphaHitImage x:Name="Bird" Source="/Assets/Owls/Owl01/owl_perch.png"
                Stretch="Uniform"
-               RenderTransformOrigin="0.5,0.5"
                RenderOptions.BitmapScalingMode="HighQuality">
-            <v:AlphaHitImage.RenderTransform>
-                <!-- 素材一律朝右；向左飞时 ScaleX=-1 水平镜像。
-                     必须绕自身中心镜像（0.5,0.5）：默认原点是元素左上角，镜像会把整只鸟翻到窗口外，左飞全程不可见 -->
-                <ScaleTransform x:Name="Flip" />
-            </v:AlphaHitImage.RenderTransform>
         </v:AlphaHitImage>
+
+        <!-- 信封叠层（羊皮纸+红蜡封）：按当前帧锚点矩形定位、盖住帧里烤入的旧信封；
+             摆动以顶边中点为轴（喙叼着的挂点），Visibility 由代码按帧有无信封控制 -->
+        <Image x:Name="Env" Stretch="Fill"
+               HorizontalAlignment="Left" VerticalAlignment="Top"
+               RenderTransformOrigin="0.5,0" Visibility="Hidden"
+               RenderOptions.BitmapScalingMode="HighQuality">
+            <Image.RenderTransform>
+                <RotateTransform x:Name="EnvSway" />
+            </Image.RenderTransform>
+        </Image>
     </Grid>
 </Window>

@@ -12,6 +12,8 @@
     <Resource Include="Assets\Portraits\portrait.png" />
     <!-- 猫头鹰全部动画帧统一入库，新增帧无需改 csproj -->
     <Resource Include="Assets\Owls\Owl01\*.png" />
+    <!-- 内置词书（雅思/四级/六级/考研）随程序发布到输出目录 wordbooks\ 下 -->
+    <None Include="wordbooks\**\words.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

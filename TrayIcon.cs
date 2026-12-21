@@ -10,7 +10,7 @@ namespace EnchantedDesktop
 {
     /// <summary>
     /// 托盘图标（Shell_NotifyIcon，无 NuGet 依赖）。程序常驻的可见入口。
-    /// 左键单击 = 显示/隐藏猫头鹰；右键 = 原生弹出菜单（☑猫头鹰 / 退出）。
+    /// 左键单击 = 显示/隐藏猫头鹰；右键 = 原生弹出菜单（☑猫头鹰 / 背单词▸选择词书▸词书+导入 / 退出，三级折叠）。
     /// 结构：HWND_MESSAGE 消息专用窗口收回调消息；菜单用 TrackPopupMenu(RETURNCMD)，
     /// 弹出前 SetForegroundWindow，否则点击菜单外区域菜单不会收起。
     /// 图标运行时从 owl_perch.png 资源缩到 32×32，经 CreateIconIndirect 生成，无需 .ico 文件。
@@ -24,7 +24,7 @@ namespace EnchantedDesktop
         private const int NIM_ADD = 0, NIM_DELETE = 2;
         private const uint NIF_MESSAGE = 0x1, NIF_ICON = 0x2, NIF_TIP = 0x4;
         private const uint WM_LBUTTONUP = 0x0202, WM_RBUTTONUP = 0x0205;
-        private const uint MF_STRING = 0x0, MF_CHECKED = 0x8, MF_SEPARATOR = 0x800;
+        private const uint MF_STRING = 0x0, MF_CHECKED = 0x8, MF_POPUP = 0x10, MF_SEPARATOR = 0x800;
         private const uint TPM_RETURNCMD = 0x100, TPM_RIGHTBUTTON = 0x2, TPM_NONOTIFY = 0x80;
         private const int IDC_ARROW = 32512;
 
@@ -194,20 +194,119 @@ namespace EnchantedDesktop
             return DefWindowProcW(hwnd, msg, wp, lp);
         }
 
-        // 右键菜单：☑猫头鹰（勾选=在桌面上）/ 退出。设置窗口（第二阶段）在此菜单扩展。
+        // 菜单项 ID：1=猫头鹰 2=退出 10+=词书（按 Books() 顺序）30=导入词库 31=打开词库文件夹 40=单文件词库 50+=删除词书（自导入书，按过滤后顺序）
+        private const int CmdToggleOwl = 1, CmdExit = 2, CmdImport = 30, CmdBooksFolder = 31, CmdStandalone = 40, CmdDeleteBase = 50, CmdSettings = 32;
+        private const int CmdBookBase = 10;
+
+        // 词书切换/导入共用的导入窗口（单例：重复点菜单只激活已有窗口）
+        private static Owl.Views.ImportWindow? _importWin;
+
+        // 右键菜单（2026-12-21 用户拍板的三级折叠）：
+        //   ☑猫头鹰 / 背单词 ▸ 选择词书 ▸ {词书列表（勾选当前，带进度统计） | 导入词库… | 删除词书▸(自导入书) | 打开词库文件夹} / 退出。
+        // 「背单词」以后在「选择词书」下方继续挂学习统计、每日目标、暂停投递等子功能。
+        // 每次右键现枚举词书（解析四本 ~2MB 词表约百来毫秒，可接受）；设置窗口（第三阶段）加在退出上方。
         private void OnRightClick()
         {
+            var deck = WordDeck.Shared;
+            string active = "";
+            List<BookInfo> books = new();
+            try { active = deck.ActiveBook; books = deck.Books(); }
+            catch (Exception ex) { Log("托盘菜单枚举词书失败 " + ex.Message); }
+            List<BookInfo> delBooks = books.FindAll(b => !WordDeck.IsBuiltInBook(b.Name));   // 只有自导入书可删
+
             IntPtr menu = CreatePopupMenu();
-            AppendMenuW(menu, MF_STRING | (OwlManager.I.OwlRunning ? MF_CHECKED : 0), new UIntPtr(1), "猫头鹰");
+            AppendMenuW(menu, MF_STRING | (OwlManager.I.OwlRunning ? MF_CHECKED : 0), new UIntPtr(CmdToggleOwl), "猫头鹰");
             AppendMenuW(menu, MF_SEPARATOR, UIntPtr.Zero, "");
-            AppendMenuW(menu, MF_STRING, new UIntPtr(2), "退出");
+
+            // 第三层：词书列表 + 词库管理
+            IntPtr bookMenu = CreatePopupMenu();
+            for (int i = 0; i < books.Count; i++)
+            {
+                var b = books[i];
+                string item = $"{b.Name}　{b.Total} 词 · 已会 {b.Known} · 待复习 {b.Due}";
+                AppendMenuW(bookMenu, MF_STRING | (active == b.Name ? MF_CHECKED : 0),
+                    new UIntPtr((uint)(CmdBookBase + i)), item);
+            }
+            if (deck.HasStandaloneFiles)   // 老用户的单文件词库（words.txt/csv）也保留为可选源
+                AppendMenuW(bookMenu, MF_STRING | (active.Length == 0 ? MF_CHECKED : 0),
+                    new UIntPtr(CmdStandalone), "自带词库（words.txt / words.csv）");
+            AppendMenuW(bookMenu, MF_SEPARATOR, UIntPtr.Zero, "");
+            AppendMenuW(bookMenu, MF_STRING, new UIntPtr(CmdImport), "导入词库…");
+            if (delBooks.Count > 0)
+            {
+                IntPtr delMenu = CreatePopupMenu();
+                for (int i = 0; i < delBooks.Count; i++)
+                    AppendMenuW(delMenu, MF_STRING, new UIntPtr((uint)(CmdDeleteBase + i)),
+                        $"{delBooks[i].Name}　{delBooks[i].Total} 词");
+                AppendMenuW(bookMenu, MF_POPUP, new UIntPtr((ulong)delMenu.ToInt64()), "删除词书");
+            }
+            AppendMenuW(bookMenu, MF_STRING, new UIntPtr(CmdBooksFolder), "打开词库文件夹");
+
+            // 第二层：背单词（目前只有词书选择，功能到位后在此续挂统计/目标/暂停）
+            IntPtr studyMenu = CreatePopupMenu();
+            AppendMenuW(studyMenu, MF_POPUP, new UIntPtr((ulong)bookMenu.ToInt64()), "选择词书");
+
+            AppendMenuW(menu, MF_POPUP, new UIntPtr((ulong)studyMenu.ToInt64()), "背单词");
+            AppendMenuW(menu, MF_SEPARATOR, UIntPtr.Zero, "");
+            AppendMenuW(menu, MF_STRING, new UIntPtr(CmdSettings), "设置");
+            AppendMenuW(menu, MF_STRING, new UIntPtr(CmdExit), "退出");
             GetCursorPos(out var p);
             SetForegroundWindow(_hwnd);   // 菜单能感知点击外部并正常收起
             int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, p.x, p.y, 0, _hwnd, IntPtr.Zero);
             DestroyMenu(menu);
 
-            if (cmd == 1) OwlManager.I.ToggleOwl();
-            else if (cmd == 2) ExitApp();
+            if (cmd == CmdToggleOwl) OwlManager.I.ToggleOwl();
+            else if (cmd == CmdExit) ExitApp();
+            else if (cmd == CmdImport) OpenImport();
+            else if (cmd == CmdSettings) OpenSettings();
+            else if (cmd == CmdBooksFolder) OpenBooksFolder(deck);
+            else if (cmd == CmdStandalone) deck.SetActiveBook("");
+            else if (cmd >= CmdDeleteBase && cmd < CmdDeleteBase + delBooks.Count)
+                ConfirmDeleteBook(deck, delBooks[cmd - CmdDeleteBase]);
+            else if (cmd >= CmdBookBase && cmd < CmdBookBase + books.Count)
+                deck.SetActiveBook(books[cmd - CmdBookBase].Name);
+        }
+
+        // 删除自导入词书：确认框兜底防手滑（默认按钮=否）；进度按词存全局库，删书不删进度
+        private static void ConfirmDeleteBook(WordDeck deck, BookInfo b)
+        {
+            string activeNote = deck.ActiveBook == b.Name ? "\r\n\r\n这本书正在使用中，删除后会自动切换到其他词书。" : "";
+            var res = System.Windows.MessageBox.Show(
+                $"确定删除词书「{b.Name}」吗？（共 {b.Total} 词）\r\n\r\n" +
+                $"书里的单词文件会被删除；你背过哪些词的进度仍保留，重新导入可继续。{activeNote}",
+                "删除词书", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
+            if (res != MessageBoxResult.Yes) return;
+            if (!deck.DeleteBook(b.Name))
+                MessageBox.Show($"词书「{b.Name}」删除失败，详见 D:\\test\\magic\\tray_debug.log", "删除词书",
+                    MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+
+        private static void OpenImport()        {
+            if (_importWin != null) { _importWin.Activate(); return; }
+            _importWin = new Owl.Views.ImportWindow();
+            _importWin.Closed += (_, _) => _importWin = null;
+            _importWin.Show();
+        }
+
+        private static Owl.Views.SettingsWindow? _settingsWin;
+
+        // 设置窗口（最小版：信纸透明度）。单例：已开就激活
+        private static void OpenSettings()
+        {
+            if (_settingsWin != null) { _settingsWin.Activate(); return; }
+            _settingsWin = new Owl.Views.SettingsWindow();
+            _settingsWin.Closed += (_, _) => _settingsWin = null;
+            _settingsWin.Show();
+        }
+
+        private static void OpenBooksFolder(WordDeck deck)
+        {
+            try
+            {
+                Directory.CreateDirectory(deck.BooksDirPath);
+                System.Diagnostics.Process.Start("explorer.exe", deck.BooksDirPath);
+            }
+            catch (Exception ex) { Log("打开词库文件夹失败 " + ex.Message); }
         }
 
         private static void ExitApp()

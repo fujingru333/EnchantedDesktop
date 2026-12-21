@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Interop;
+using EnchantedDesktop.Owl.Animation;
 
 namespace EnchantedDesktop.Owl.Views
 {
@@ -32,6 +33,8 @@ namespace EnchantedDesktop.Owl.Views
         public OwlWindow()
         {
             InitializeComponent();
+
+            Env.Source = FrameStore.Envelope();   // 信封叠层贴图（换帧只动位置，图源不变）
 
             // 阶段一先停在屏幕左下角（和右下角的肖像错开）；阶段三接入环境感知后由停留位置计算决定
             var work = SystemParameters.WorkArea;
@@ -82,11 +85,59 @@ namespace EnchantedDesktop.Owl.Views
             double fy = (physY - Top * _dpi) / (ActualHeight * _dpi) * ch;
             int px = (int)fx, py = (int)fy;
             if (Flip.ScaleX < 0) px = cw - 1 - px;
-            return Bird.IsOpaque(px, py);
+            return Bird.IsOpaque(px, py) || EnvelopeContains(px, py);   // 信封叠层可能探出鸟轮廓外
         }
 
         // 动画层换帧
         internal void ShowFrame(System.Windows.Media.ImageSource src) => Bird.Source = src;
+
+        // --- 信封叠层 ---
+        // 锚点矩形（画布 260² 坐标）换帧时由动画层送来；画布 → 窗口 DIP 缩放固定 0.5。
+        // 点击判定也走这份矩形（原奶油色谓词随旧信封被盖住而作废）。
+        private Rect _envBox = Rect.Empty;
+        private const double CanvasToDip = 0.5;
+
+        /// <summary>换帧：按锚点表重摆信封叠层（外扩盖住烤入旧信封，最小 34×22 保持设计尺寸）。</summary>
+        internal void ShowEnvelope(string frame)
+        {
+            if (!FrameStore.EnvelopeBoxes.TryGetValue(frame, out var b))
+            {
+                _envBox = Rect.Empty;
+                Env.Visibility = Visibility.Hidden;
+                return;
+            }
+            double x = b.X - 5, y = b.Y - 5;
+            double w = Math.Max(b.Width + 10, 34), h = Math.Max(b.Height + 10, 22);
+            _envBox = new Rect(x, y, w, h);
+            Env.Width = w * CanvasToDip;
+            Env.Height = h * CanvasToDip;
+            Env.Margin = new Thickness(x * CanvasToDip, y * CanvasToDip, 0, 0);
+            Env.Visibility = Visibility.Visible;
+        }
+
+        /// <summary>每个心跳：更新信封摆角（度，绕顶边中点=喙的挂点）。</summary>
+        internal void SwayEnvelope(double angleDeg) => EnvSway.Angle = angleDeg;
+
+        // 画布像素坐标是否落在当前信封锚点矩形内（外扩 3 容差，点得稍偏也算）
+        private bool EnvelopeContains(int px, int py)
+        {
+            if (_envBox.IsEmpty) return false;
+            const double tol = 3;
+            return px >= _envBox.X - tol && px <= _envBox.Right + tol &&
+                   py >= _envBox.Y - tol && py <= _envBox.Bottom + tol;
+        }
+
+        // 窗口坐标 DIP → 当前帧画布像素（与 HitTestPhysical 同款换算，含朝向镜像）→ 是否信封
+        private bool HitEnvelope(Point winPos)
+        {
+            var (cw, ch) = Bird.MaskSize;
+            if (cw == 0 || ActualWidth < 1 || ActualHeight < 1) return false;
+            int px = (int)(winPos.X / ActualWidth * cw);
+            int py = (int)(winPos.Y / ActualHeight * ch);
+            if (Flip.ScaleX < 0) px = cw - 1 - px;
+            bool hit = EnvelopeContains(px, py);
+            return hit;
+        }
 
         // 朝向：帧素材一律朝右，向左移动时水平镜像
         internal void SetFacing(bool facingRight) => Flip.ScaleX = facingRight ? 1 : -1;
@@ -101,17 +152,6 @@ namespace EnchantedDesktop.Owl.Views
         internal event Action? EnvelopePoked;
 
         private void RaiseStartled() => Startled?.Invoke();
-
-        // 窗口坐标 DIP → 当前帧画布像素（与 HitTestPhysical 同款换算，含朝向镜像）→ 是否信封
-        private bool HitEnvelope(Point winPos)
-        {
-            var (cw, ch) = Bird.MaskSize;
-            if (cw == 0 || ActualWidth < 1 || ActualHeight < 1) return false;
-            int px = (int)(winPos.X / ActualWidth * cw);
-            int py = (int)(winPos.Y / ActualHeight * ch);
-            if (Flip.ScaleX < 0) px = cw - 1 - px;
-            return Bird.IsEnvelope(px, py);
-        }
 
         private void OwlWindow_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
         {
