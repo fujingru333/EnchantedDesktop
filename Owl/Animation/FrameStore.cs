@@ -32,18 +32,44 @@ namespace EnchantedDesktop.Owl.Animation
         /// glide 的信封画得接近纯白，色谓词只抓到 4 个像素，该帧 bbox 为放大目测手工定。
         /// 信封叠层按它定位并外扩盖住旧信封；点击判定也走这份矩形（色谓词已废）。
         /// </summary>
+        // 2026-12-23 待机动作库换装（32 帧站立家族）：中性站姿按墨迹高 118 归一、姿势帧继承基准 zoom，
+        // 脚底 y=257 / 墨迹中心 x=130；锚点为宽松奶油谓词在 260 画布实测（oneleg 用严格谓词：抬脚也是奶油色）
         public static readonly Dictionary<string, Rect> EnvelopeBoxes = new()
         {
             // --- 栖息与待机 ---
-            ["perch"]       = new Rect( 94, 165, 27, 17),
-            ["eyes_closed"] = new Rect( 92, 164, 29, 18),
-            ["head_left"]   = new Rect( 86, 162, 30, 18),
-            ["head_right"]  = new Rect(145, 167, 28, 18),
-            ["preen1"]      = new Rect( 98, 172, 25, 18),
-            ["preen2"]      = new Rect( 94, 170, 27, 16),
-            ["preen3"]      = new Rect( 96, 174, 27, 17),
-            ["preen4"]      = new Rect(103, 172, 25, 17),
-            ["preen5"]      = new Rect( 93, 164, 29, 18),
+            ["perch"]       = new Rect( 93, 164, 28, 19),
+            ["breath"]      = new Rect( 97, 162, 28, 17),
+            ["blink_half"]  = new Rect( 94, 168, 28, 17),
+            ["blink_light"] = new Rect( 94, 168, 28, 18),
+            ["doze"]        = new Rect( 91, 179, 29, 20),
+            ["sleep_a"]     = new Rect( 95, 177, 29, 20),
+            ["sleep_c_mid"] = new Rect( 79, 184, 33, 19),
+            ["sleep_c"]     = new Rect( 73, 200, 35, 21),
+            ["wake"]        = new Rect( 94, 159, 30, 19),
+            ["alert"]       = new Rect( 96, 158, 28, 18),
+            ["wink_big"]    = new Rect(100, 169, 28, 19),
+            ["wink_sleepy"] = new Rect( 94, 164, 31, 20),
+            ["oneleg"]      = new Rect(101, 165, 27, 17),
+            ["lookup"]      = new Rect( 96, 158, 28, 17),
+            ["lookenv"]     = new Rect( 92, 181, 25, 20),
+            ["env_adjust"]  = new Rect( 91, 179, 26, 18),
+            ["fluff"]       = new Rect( 97, 165, 29, 19),
+            ["fluff_settle"] = new Rect( 94, 174, 29, 18),
+            ["stretch"]     = new Rect( 90, 165, 27, 16),
+            ["stretch_mid"] = new Rect( 92, 162, 28, 17),
+            ["tilt"]        = new Rect(104, 163, 31, 22),
+            ["tilt_right"]  = new Rect(108, 161, 32, 25),
+            ["tilt_back"]   = new Rect( 94, 165, 29, 21),
+            ["head_left"]   = new Rect( 87, 162, 29, 19),
+            ["head_left_mid"] = new Rect( 87, 166, 32, 20),
+            ["head_right"]  = new Rect(144, 169, 28, 17),
+            ["head_right_mid"] = new Rect(143, 170, 29, 17),
+            ["preen1"]      = new Rect( 99, 172, 25, 17),
+            ["preen2"]      = new Rect( 95, 170, 26, 16),
+            ["preen3"]      = new Rect( 97, 174, 26, 17),
+            ["preen4"]      = new Rect( 99, 172, 25, 17),
+            ["preen5"]      = new Rect( 94, 164, 28, 18),
+            ["eyes_closed"] = new Rect( 92, 164, 29, 18),   // 旧眨眼帧（已不在动画表里，留作回滚）
             // --- 飞行 ---
             ["fly_up1"]     = new Rect(182, 151, 22, 18),
             ["fly_up2"]     = new Rect(186, 147, 28, 21),

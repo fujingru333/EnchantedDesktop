@@ -33,12 +33,32 @@ namespace EnchantedDesktop.Owl.Animation
             _window = window;
             _anims = new Dictionary<string, OwlAnimation>
             {
-                // --- 栖息与待机小动作 ---
+                // --- 栖息与待机小动作（2026-12-23 待机动作库换装：32 帧站立家族）---
+                // 多帧动画都是循环帧序：行为层按"帧数×TicksPerFrame 的整数倍"安排时长，保证收在 perch 帧上
                 ["perch"]      = new(new[] { "perch" }, 1),
-                ["blink"]      = new(new[] { "eyes_closed" }, 1),   // 眨眼时长由行为层给（约 6 tick）
+                ["breath"]     = new(new[] { "perch", "breath" }, 26),                              // 缓慢呼吸点头：0.87s/帧
+                ["blink"]      = new(new[] { "blink_light", "blink_half", "blink_light" }, 2),         // 眨眼 0.2s（浅闭→深闭→浅闭，随后回 perch）
+                ["wink"]       = new(new[] { "wink_big" }, 1),                                        // 单眼眨（俏皮）
+                ["winksleepy"] = new(new[] { "wink_sleepy" }, 1),                                     // 困困地眯一只眼
+                ["lookup"]     = new(new[] { "lookup" }, 1),                                          // 抬头看天
+                ["oneleg"]     = new(new[] { "oneleg" }, 1),                                          // 金鸡独立
+                ["lookenv"]    = new(new[] { "lookenv", "env_adjust" }, 18),                          // 张望环境：转头 ↔ 低头
+                ["fluff"]      = new(new[] { "fluff", "fluff_settle" }, 7),                           // 抖羽蓬身：蓬起 ↔ 蹲伏
+                ["stretch"]    = new(new[] { "stretch_mid", "stretch", "stretch_mid", "perch" }, 9),  // 伸翅膀一整轮 = 36 tick
+                ["alert"]      = new(new[] { "alert" }, 1),                                           // 落地警觉张望
+                ["tilt"]       = new(new[] { "tilt" }, 1),                                            // 歪头（左）
+                ["tilt_right"] = new(new[] { "tilt_right" }, 1),                                      // 歪头（右）
+                ["tilt_back"]  = new(new[] { "tilt_back" }, 1),                                       // 歪头回正
                 ["head_left"]  = new(new[] { "head_left" }, 1),
                 ["head_right"] = new(new[] { "head_right" }, 1),
-                // --- 理毛（阶段 D 待机大动作，5 帧连续播放） ---
+                ["head_left_mid"]  = new(new[] { "head_left_mid" }, 1),
+                ["head_right_mid"] = new(new[] { "head_right_mid" }, 1),
+                // --- 打盹/睡觉 ---
+                ["drowsy"]     = new(new[] { "doze", "sleep_a" }, 50),                                // 打盹：半眯 ↔ 闭眼，1.7s/帧
+                ["sleep_tuck"] = new(new[] { "sleep_c_mid" }, 1),                                     // 蜷身过渡
+                ["sleep"]      = new(new[] { "sleep_c" }, 1),                                         // 缩成一团
+                ["wake"]       = new(new[] { "wake" }, 1),                                            // 醒来睁眼
+                // --- 理毛（待机大动作，5 帧连续播放） ---
                 ["preen"]      = new(new[] { "preen1", "preen2", "preen3", "preen4", "preen5" }, 4),  // ~7.5 fps，一轮约 0.67s
                 // --- 飞行 ---
                 ["flap"]       = new(new[] { "fly_01", "fly_0102", "fly_02", "fly_0203", "fly_03", "fly_0304", "fly_04", "fly_05", "fly_0506", "fly_06", "fly_0607", "fly_07", "fly_0708", "fly_08", "fly_09", "fly_0910", "fly_10", "fly_1011", "fly_11", "fly_1112", "fly_12", "fly_1213", "fly_13", "fly_1301" }, 1),   // 新13帧扑翅循环+RIFE补帧=24帧（04→05、08→09两废缝跳过；1tick/帧≈0.8s一拍）

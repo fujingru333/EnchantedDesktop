@@ -130,13 +130,13 @@ namespace EnchantedDesktop.Owl
             if (cap < 2 || !AppSettings.Data.StudyEnabled) return;   // 单只模式/休学：安安静静
             if (CurrentCard != null || _owls.Count == 0 || _owls.Count >= cap) return;   // 卡开着=有人正在学
             long now = Environment.TickCount64;
-            long waitMs = Math.Max(1, AppSettings.Data.AutoDeliverIntervalMin) * 60000L;
+            long waitMs = (long)(Math.Max(0.5, AppSettings.Data.AutoDeliverIntervalMin) * 60000.0);
             if (now - Math.Max(_lastCardMs, _lastDispatchMs) < waitMs) return;
             foreach (var t in _tickables)
                 if (t is Behavior.OwlBehavior b && !b.IsSettled) return;   // 有鸟在飞说明桌面正乱，不添乱
             LaunchOwl(transient: true);
             _lastDispatchMs = now;
-            TrayIcon.Log($"reinforce owl dispatched ({_owls.Count}/{cap}, interval {waitMs / 60000} min)");
+            TrayIcon.Log($"reinforce owl dispatched ({_owls.Count}/{cap}, interval {waitMs / 60000.0:0.##} min)");
         }
 
         private void StartIfNeeded()

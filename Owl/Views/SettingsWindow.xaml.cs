@@ -27,7 +27,7 @@ namespace EnchantedDesktop.Owl.Views
             AutoDeliverBox.Content = "自动投递";
             IntervalLabel.Text = "每隔";
             IntervalUnit.Text = "分钟送一张";
-            AutoDeliverHint.Text = "只在猫头鹰停稳时主动送卡；飞行中不打扰，到期复习优先于新词。这个间隔也是信使猫头鹰的增援节奏：信封一直没人理会，每隔这么久飞来一只，直到数量上限。";
+            AutoDeliverHint.Text = "只在猫头鹰停稳时主动送卡；飞行中不打扰，到期复习优先于新词。这个间隔也是信使猫头鹰的增援节奏：信封一直没人理会，每隔这么久飞来一只，直到数量上限。间隔可填小数，0.5 = 30 秒（测试期下限 0.5 分钟）。";
             GoalLabel.Text = "每日新词目标";
             GoalUnit.Text = "个";
             GoalHint.Text = "0 = 不限";
@@ -35,13 +35,13 @@ namespace EnchantedDesktop.Owl.Views
             StudyHint.Text = "取消勾选即休学：信封只送普通问候信，不送单词卡，自动投递一并停用。";
             OwlCountLabel.Text = "桌面猫头鹰";
             OwlCountUnit.Text = "只";
-            OwlCountHint.Text = "1 = 只有常驻一只；2~6 时若信封一直没人理会，每隔「自动投递间隔」会有信使猫头鹰从屏幕边缘飞来落脚，直到这个数量为止。信使背完词（四键之一，跳过也算）才飞走；一个小窗沿最多站 5 只，站不下的落任务栏。改动即时生效。";
+            OwlCountHint.Text = "1 = 只有常驻一只；2~50 时若信封一直没人理会，每隔「自动投递间隔」会有信使猫头鹰从屏幕边缘飞来落脚，直到这个数量为止。信使背完词（四键之一，跳过也算）才飞走；一个小窗沿最多站 5 只，站不下的落任务栏。改动即时生效。";
 
             var s = AppSettings.Data;
             OpacitySlider.Value = s.LetterOpacity;
             UpdateValueText(s.LetterOpacity);
             AutoDeliverBox.IsChecked = s.AutoDeliver;
-            IntervalBox.Text = s.AutoDeliverIntervalMin.ToString();
+            IntervalBox.Text = s.AutoDeliverIntervalMin.ToString("0.##");
             GoalBox.Text = s.DailyNewGoal.ToString();
             StudyBox.IsChecked = s.StudyEnabled;
             OwlCountBox.Text = s.OwlCount.ToString();
@@ -66,7 +66,7 @@ namespace EnchantedDesktop.Owl.Views
             IntervalBox.TextChanged += (_, _) =>
             {
                 if (!_wired) return;
-                if (int.TryParse(IntervalBox.Text.Trim(), out var v) && v >= 5 && v <= 720)
+                if (double.TryParse(IntervalBox.Text.Trim(), out var v) && v >= 0.5 && v <= 720)
                 {
                     AppSettings.Data.AutoDeliverIntervalMin = v;
                     AppSettings.Save();
@@ -86,13 +86,13 @@ namespace EnchantedDesktop.Owl.Views
             StudyBox.Checked += (_, _) => WriteBool(v => v.StudyEnabled = true);
             StudyBox.Unchecked += (_, _) => WriteBool(v => v.StudyEnabled = false);
 
-            // 猫头鹰数量：1~6，超范围静默钳制（与 AppSettings.Load 口径一致）
+            // 猫头鹰数量：1~50，超范围静默钳制（与 AppSettings.Load 口径一致）
             OwlCountBox.TextChanged += (_, _) =>
             {
                 if (!_wired) return;
                 if (int.TryParse(OwlCountBox.Text.Trim(), out var v))
                 {
-                    AppSettings.Data.OwlCount = Math.Clamp(v, 1, 6);
+                    AppSettings.Data.OwlCount = Math.Clamp(v, 1, 50);
                     AppSettings.Save();
                 }
             };

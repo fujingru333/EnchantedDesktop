@@ -14,9 +14,11 @@ namespace EnchantedDesktop.Owl.Behavior
     /// · C 飞行三段式：起飞加速在 Recovering 完成 → 巡航（远距扇翅/滑翔交替）→
     ///   进近线性减速 → 贴近播 land，落定有下沉缓冲；
     ///   位移全部按实际 Δt × DIP/秒 计算，不受 DispatcherTimer 漂移影响。
-    /// · D 待机深化：平时眨眼/歪头不变；距上次理毛够久（≥PreenMinGapSec）才可能插入
-    ///   5 帧×2 轮的理毛大动作；持续静止 DrowseAfterSec 秒后打盹——闭眼 + ±1 DIP 缓慢呼吸，
-    ///   宿主移动/遮挡/受惊/起飞即醒；打盹中第一击只叫醒，第二击才起飞。
+    /// · D 待机深化（2026-12-23 换装 32 帧站立家族）：待机动作池全随机——眨眼/呼吸点头/左右张望/
+    ///   歪头/看天/俏皮眨眼/警觉张望/理毛/伸懒腰/蓬羽/单脚独立…每只鸟独立抽签、节奏各异；
+    ///   大动作（理毛/伸懒腰/蓬羽/单脚）距上次够久才开放；静止 4~6 分钟打盹（doze↔sleep_a 慢呼吸）
+    ///   → 再困一会儿蜷身 → 缩成一团睡；宿主移动/遮挡/受惊/起飞即醒（播 wake 睁眼帧）；
+    ///   打盹中第一击只叫醒，第二击才起飞。
     /// · E 落鸟规则（2026-12-23 用户方案）：窗口容量制——一个窗沿最多站 5 只（先找不重叠位，
     ///   站不下容忍 1/3 身位重叠，超编落任务栏）；点击惊飞的那只强制落任务栏、同伴不动；
     ///   快速挪窗惊飞后优先落回同一个窗的新位置；宿主被关/最小化 → 窗上的鸟 2 拍确认 +
@@ -79,16 +81,21 @@ namespace EnchantedDesktop.Owl.Behavior
         private OwlMotion _motion = null!;   // 当前这段飞行的弧线轨迹（进入 Flying 时生成）
         private double _flightS;             // 沿弧线的进度 0..1（按弧长×速度推进）
 
-        // 待机小动作编排（同阶段二）
+        // 待机小动作编排（2026-12-23 换装 32 帧站立家族：全池随机）
         private List<(string anim, int dur)> _idlePlan = new();
         private int _idleStep;
         private int _nextActionTicks;
 
         // D：打盹与理毛
-        private bool _drowsing;              // 长时间静止后的打盹（闭眼帧 + 呼吸起伏）
+        private bool _drowsing;              // 长时间静止后的打盹（半眯/闭眼 + 呼吸起伏）
         private double _breathPhase;         // 呼吸正弦相位
         private double _stillSec;            // 栖息中连续静止的秒数
-        private double _secSincePreen;       // 栖息中距上次理毛的秒数
+        private double _secSincePreen;       // 栖息中距上次大动作（理毛/伸懒腰/蓬羽/单脚）的秒数
+        private double _drowseSec;           // 本次打盹已持续的秒数（决定何时蜷身）
+        private int _drowseStage;            // 0=醒 1=打盹(doze↔sleep_a) 2=蜷身过渡 3=缩团睡
+        private int _wakeTicks;              // 醒来睁眼帧剩余 tick（播完回 perch）
+        private readonly double _drowseAfterSec;     // 这只鸟的犯困阈值（4~6 分钟：多只不同拍）
+        private readonly double _drowseTuckAfterSec; // 打盹多久后蜷身（60~120 秒）
 
         // ---- 参数：速度一律 DIP/秒（乘 _dt 用），时长一律 tick ----
         private const double FlySpeed = 150;      // 巡航 ≈ 150 DIP/秒
@@ -113,15 +120,16 @@ namespace EnchantedDesktop.Owl.Behavior
         private const int TaskbarUpgradeMinTicks = 90;   // 任务栏挪窝间隔下限（3s）；上限=+Spread → 每鸟 3~8s 随机相位
         private const int TaskbarUpgradeSpread = 151;    // （原固定 2.5s 全员同相 = 开一个窗口扎堆起飞的主因）
         private const int BlinkTicks = 6;
-        private const int TurnTicks = 30;
-        private const int TurnPauseTicks = 12;
         // D：打盹与理毛
-        private const int DrowseAfterSec = 240;     // 静止 4 分钟开始打盹
+        private const int DrowseAfterSec = 240;     // 静止 4 分钟开始打盹（+每鸟随机 0~2 分钟）
+        private const int DrowseTuckAfterSec = 60;  // 打盹满 60 秒（+每鸟随机 0~60 秒）蜷身
         private const double BreathPeriodSec = 3.2; // 呼吸周期（秒）
         private const double BreathAmpDip = 1.0;    // 呼吸起伏幅度（DIP，纯视觉偏移）
-        private const int PreenMinGapSec = 90;      // 两次理毛最小间隔秒数
+        private const int PreenMinGapSec = 90;      // 两次大动作（理毛/伸懒腰/蓬羽/单脚）最小间隔秒数
         private const int PreenLoops = 2;           // 理毛播放轮数
         private const int PreenLoopTicks = 20;      // 一轮的 tick 数（5 帧 × 4 tick/帧）
+        private const int TuckTicks = 15;           // 蜷身过渡帧持续 tick
+        private const int WakeTicks = 15;           // 醒来睁眼帧持续 tick
         private const int LeaveDelayMinTicks = 25;  // 背完词后信使错峰离场的最短倒计时（tick）
         private const int LeaveDelaySpread = 40;    // 离场倒计时随机幅度（25~64 tick ≈ 0.8~2.1s）
 
@@ -172,6 +180,9 @@ namespace EnchantedDesktop.Owl.Behavior
             _state = State.Returning;   // 边缘进场：从贴边出生点平滑飞回等待区，途中顺带找落点
             // 随机相位抽签：挪窝检查每只各不相同——多只不同步行动的关键
             _taskbarUpgradeEvery = TaskbarUpgradeMinTicks + _rnd.Next(TaskbarUpgradeSpread);
+            // 每只鸟的犯困节奏各不相同：多只同屏不会同一刻一起睡着
+            _drowseAfterSec = DrowseAfterSec + _rnd.Next(120);
+            _drowseTuckAfterSec = DrowseTuckAfterSec + _rnd.Next(60);
             // 淡入进场（管理器已把 Opacity 设 0）：基值先设 1，动画从 0→1，播完自然落在基值上。
             // 多屏下"屏外飞入"会在外接屏可见（wa 左缘外可能是外接屏），故改为屏内贴边浮现
             _window.Opacity = 1;
@@ -292,7 +303,7 @@ namespace EnchantedDesktop.Owl.Behavior
             var open = OwlManager.I.CurrentCard;   // 别的鸟的卡开着 = 有人正在学，不打扰
             if (open != null && open.IsLoaded) return;
             if (_state is not (State.Perched or State.Waiting)) return;
-            if (now - _lastDeliverMs < Math.Max(1, s.AutoDeliverIntervalMin) * 60000L) return;
+            if (now - _lastDeliverMs < (long)(Math.Max(0.5, s.AutoDeliverIntervalMin) * 60000.0)) return;
             bool ok = DeliverCard(allowFallback: false);
             if (ok) _lastDeliverMs = now;
             else TrayIcon.Log("auto delivered nothing (deck empty?)");   // 静默成功不留痕，空手而归才记案底
@@ -506,6 +517,8 @@ namespace EnchantedDesktop.Owl.Behavior
         private void EnterLeaving()
         {
             _drowsing = false;
+            _drowseStage = 0;
+            _wakeTicks = 0;
             _gliding = false;
             _cushion = 0;
             _forceTaskbar = false;       // 离场优先级最高：清掉一切惊飞意图
@@ -578,6 +591,12 @@ namespace EnchantedDesktop.Owl.Behavior
             _hostGoneTicks = 0;
             _panicDelayTicks = -1;
             TrayIcon.Log($"owl perched x={x:0} host={_perchHwnd}");
+            _drowsing = false;
+            _drowseStage = 0;
+            _drowseSec = 0;
+            _wakeTicks = 0;
+            _stillSec = 0;
+            _idlePlan = new List<(string anim, int dur)>();
             _nextActionTicks = NewActionDelay();
             _animator.Play("perch");
             _window.SetFacing(true);
@@ -597,6 +616,8 @@ namespace EnchantedDesktop.Owl.Behavior
                     {
                         _panicDelayTicks = _rnd.Next(24);   // 0~0.8s 错峰：一群鸟不是同一拍炸窝
                         _drowsing = false;
+                        _drowseStage = 0;
+                        _wakeTicks = 0;
                         _idlePlan = new List<(string anim, int dur)>();
                         _animator.Play("flap");
                         return;
@@ -619,6 +640,7 @@ namespace EnchantedDesktop.Owl.Behavior
             if (fast)
             {
                 Wake();
+                _wakeTicks = 0;   // 快速拖动不播"醒来睁眼"：直接展翅警示
                 _calmTicks = 0;
                 if (++_fastTicks > FastTakeoffTicks) { TakeOff(StartleKind.HostMove); return; }
                 if (_fastTicks == 1) _idlePlan = new List<(string anim, int dur)>();   // 打断小动作
@@ -661,7 +683,10 @@ namespace EnchantedDesktop.Owl.Behavior
                     _target = better;
                     _avoidHwnd = IntPtr.Zero;
                     _drowsing = false;
+                    _drowseStage = 0;
+                    _wakeTicks = 0;
                     _stillSec = 0;
+                    _idlePlan = new List<(string anim, int dur)>();
                     EnterFlying();
                     _animator.Play("flap");
                     return;
@@ -682,28 +707,52 @@ namespace EnchantedDesktop.Owl.Behavior
             else if (_cushion != 0) { _cushion = 0; }
             ApplyPos();
 
-            // D：静止计时 → 打盹；打盹期间不做待机小动作，只闭眼呼吸。
+            // D：静止计时 → 打盹；打盹期间不做待机小动作，只呼吸起伏。
             // 小动作还在播（理毛/歪头）时等它播完再睡，不做"理毛理到一半睡着"
             _stillSec += _dt;
             _secSincePreen += _dt;
-            if (!_drowsing && _idlePlan.Count == 0 && _stillSec >= DrowseAfterSec)
+            if (!_drowsing && _idlePlan.Count == 0 && _stillSec >= _drowseAfterSec)
             {
                 _drowsing = true;
+                _drowseSec = 0;
+                _drowseStage = 1;
+                _wakeTicks = 0;
                 _breathPhase = 0;
                 _idlePlan = new List<(string anim, int dur)>();   // 打断进行中的小动作
-                _animator.Play("blink");
+                _animator.Play("drowsy");                          // 半眯 ↔ 闭眼：慢慢点困
+                TrayIcon.Log($"owl drowsy x={_pos.X:0}");
             }
 
-            if (!_drowsing)
+            if (_drowsing)
             {
-                if (_idlePlan.Count > 0)
+                // 打盹深化：先半眯/闭眼打盹，困够了蜷身（过渡帧），再缩成一团睡
+                _drowseSec += _dt;
+                if (_drowseStage == 1 && _drowseSec >= _drowseTuckAfterSec)
                 {
-                    if (--_idleTicks <= 0) AdvanceIdle();
+                    _drowseStage = 2;
+                    _idleTicks = TuckTicks;
+                    _animator.Play("sleep_tuck");
+                    TrayIcon.Log($"owl sleep_tuck x={_pos.X:0}");
                 }
-                else if (--_nextActionTicks <= 0)
+                else if (_drowseStage == 2 && --_idleTicks <= 0)
                 {
-                    StartIdleAction();
+                    _drowseStage = 3;
+                    _animator.Play("sleep");
+                    TrayIcon.Log($"owl sleep x={_pos.X:0}");
                 }
+            }
+            else if (_wakeTicks > 0)
+            {
+                // 醒来睁眼帧：播完回 perch（不打断正在进行的 idle 计划，醒来后重新安排）
+                if (--_wakeTicks <= 0) _animator.Play("perch");
+            }
+            else if (_idlePlan.Count > 0)
+            {
+                if (--_idleTicks <= 0) AdvanceIdle();
+            }
+            else if (--_nextActionTicks <= 0)
+            {
+                StartIdleAction();
             }
         }
 
@@ -729,6 +778,9 @@ namespace EnchantedDesktop.Owl.Behavior
             _cushion = 0;
             _gliding = false;
             _drowsing = false;
+            _drowseStage = 0;
+            _drowseSec = 0;
+            _wakeTicks = 0;
             _stillSec = 0;
             _hostGoneTicks = 0;
             _panicDelayTicks = -1;
@@ -743,8 +795,13 @@ namespace EnchantedDesktop.Owl.Behavior
             _stillSec = 0;
             if (!_drowsing) return;
             _drowsing = false;
+            _drowseStage = 0;
+            _drowseSec = 0;
             _breathPhase = 0;
-            _animator.Play("perch");
+            _wakeTicks = WakeTicks;
+            _nextActionTicks = NewActionDelay();
+            _animator.Play("wake");   // 醒来睁眼帧，播完（TickPerched 倒计时）回 perch
+            TrayIcon.Log($"owl wake x={_pos.X:0}");
         }
 
         // --- 选目标：带"惊飞意图"的落点搜索（2026-12-23 用户规则）---
@@ -825,28 +882,73 @@ namespace EnchantedDesktop.Owl.Behavior
             return false;
         }
 
-        // --- 待机小动作 ---
+        // --- 待机小动作（2026-12-23 换装 32 帧站立家族：全池随机，每只鸟独立抽签） ---
+        // 小动作随时可做；大动作（理毛/伸懒腰/蓬羽/单脚独立）距上次够久才开放（~30% 概率）
         private void StartIdleAction()
         {
-            // D：理毛是难得的大动作——距上次够久才可能触发（约 1/3 概率），否则普通眨眼/歪头
-            if (_secSincePreen >= PreenMinGapSec && _rnd.NextDouble() < 0.35)
+            if (_secSincePreen >= PreenMinGapSec && _rnd.NextDouble() < 0.30)
             {
                 _secSincePreen = 0;
-                _idlePlan = new List<(string anim, int dur)> { ("preen", PreenLoops * PreenLoopTicks), ("perch", 0) };
-            }
-            else if (_rnd.NextDouble() < 0.55)
-                _idlePlan = new List<(string anim, int dur)> { ("blink", BlinkTicks), ("perch", 0) };
-            else
-            {
-                bool leftFirst = _rnd.NextDouble() < 0.5;
-                _idlePlan = new List<(string anim, int dur)>
+                switch (_rnd.Next(4))
                 {
-                    (leftFirst ? "head_left" : "head_right", TurnTicks),
-                    ("perch", TurnPauseTicks),
-                    (leftFirst ? "head_right" : "head_left", TurnTicks),
-                    ("perch", 0),
+                    case 0:   // 理毛：5 帧 × 4 tick × 2 轮（1~2 组）
+                        _idlePlan = new() { ("preen", (1 + _rnd.Next(2)) * PreenLoops * PreenLoopTicks), ("perch", 0) };
+                        break;
+                    case 1:   // 伸懒腰：mid→stretch→mid→perch，一轮 36 tick（1~2 轮）
+                        _idlePlan = new() { ("stretch", (1 + _rnd.Next(2)) * 36), ("perch", 0) };
+                        break;
+                    case 2:   // 抖羽蓬身：fluff↔fluff_settle，一轮 14 tick（2~3 轮）
+                        _idlePlan = new() { ("fluff", (2 + _rnd.Next(2)) * 14), ("perch", 0) };
+                        break;
+                    default:  // 金鸡独立：站一会儿（2~4.3 秒）
+                        _idlePlan = new() { ("oneleg", 60 + _rnd.Next(70)), ("perch", 0) };
+                        break;
+                }
+                TrayIcon.Log($"owl idle {_idlePlan[0].anim} x={_pos.X:0}");
+                _idleStep = -1;
+                AdvanceIdle();
+                return;
+            }
+
+            int pick = _rnd.Next(100);
+            if (pick < 20)
+                _idlePlan = new() { ("blink", BlinkTicks), ("perch", 0) };              // 眨眼 0.2s
+            else if (pick < 34)
+                _idlePlan = new() { ("breath", 52 * (1 + _rnd.Next(2))), ("perch", 0) }; // 呼吸点头 1.7~3.4s
+            else if (pick < 50)
+            {
+                // 左右张望：mid 帧做过渡，先看一边再看另一边
+                bool leftFirst = _rnd.Next(2) == 0;
+                string a = leftFirst ? "head_left" : "head_right", am = leftFirst ? "head_left_mid" : "head_right_mid";
+                string b = leftFirst ? "head_right" : "head_left", bm = leftFirst ? "head_right_mid" : "head_left_mid";
+                _idlePlan = new()
+                {
+                    (am, 12), (a, 26), (am, 10), ("perch", 8),
+                    (bm, 10), (b, 26), (bm, 10), ("perch", 0),
                 };
             }
+            else if (pick < 64)
+            {
+                // 歪头：左歪 → 回正 → 右歪 → 回正
+                bool leftFirst = _rnd.Next(2) == 0;
+                string a = leftFirst ? "tilt" : "tilt_right", b = leftFirst ? "tilt_right" : "tilt";
+                _idlePlan = new()
+                {
+                    (a, 34), ("tilt_back", 16), (b, 34), ("tilt_back", 16), ("perch", 0),
+                };
+            }
+            else if (pick < 74)
+                _idlePlan = new() { ("lookenv", 36 * (1 + _rnd.Next(2))), ("perch", 0) };  // 张望/低头看信封 1.2~2.4s
+            else if (pick < 82)
+                _idlePlan = new() { ("lookup", 28 + _rnd.Next(30)), ("perch", 0) };       // 抬头看天 1~2s
+            else if (pick < 88)
+                _idlePlan = new() { ("wink", 10 + _rnd.Next(8)), ("perch", 0) };          // 俏皮单眼眨
+            else if (pick < 94)
+                _idlePlan = new() { ("alert", 22 + _rnd.Next(24)), ("perch", 0) };        // 警觉张望
+            else
+                _idlePlan = new() { ("winksleepy", 14 + _rnd.Next(10)), ("perch", 0) };   // 困困地眯一只眼
+
+            TrayIcon.Log($"owl idle {_idlePlan[0].anim} x={_pos.X:0}");
             _idleStep = -1;
             AdvanceIdle();
         }
