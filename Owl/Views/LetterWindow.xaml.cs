@@ -180,7 +180,7 @@ namespace EnchantedDesktop.Owl.Views
             ClampToWork();
 
             // 淡入目标 = 用户设置的不透明度（设置窗口可调；默认 1.0 全不透明）
-            var fade = new DoubleAnimation(AppSettings.LetterOpacity, TimeSpan.FromMilliseconds(180));
+            var fade = new DoubleAnimation(AppSettings.Data.LetterOpacity, TimeSpan.FromMilliseconds(180));
             var rise = new DoubleAnimation(10, 0, TimeSpan.FromMilliseconds(220))
             {
                 EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut }

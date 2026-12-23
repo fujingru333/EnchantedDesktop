@@ -41,7 +41,7 @@ namespace EnchantedDesktop.Owl.Animation
                 // --- 理毛（阶段 D 待机大动作，5 帧连续播放） ---
                 ["preen"]      = new(new[] { "preen1", "preen2", "preen3", "preen4", "preen5" }, 4),  // ~7.5 fps，一轮约 0.67s
                 // --- 飞行 ---
-                ["flap"]       = new(new[] { "fly_up1", "fly_up2", "fly_up3", "fly_down1", "fly_down2", "fly_down3" }, 2),   // 六帧连贯扇翅循环 ~15 fps
+                ["flap"]       = new(new[] { "fly_01", "fly_0102", "fly_02", "fly_0203", "fly_03", "fly_0304", "fly_04", "fly_05", "fly_0506", "fly_06", "fly_0607", "fly_07", "fly_0708", "fly_08", "fly_09", "fly_0910", "fly_10", "fly_1011", "fly_11", "fly_1112", "fly_12", "fly_1213", "fly_13", "fly_1301" }, 1),   // 新13帧扑翅循环+RIFE补帧=24帧（04→05、08→09两废缝跳过；1tick/帧≈0.8s一拍）
                 ["glide"]      = new(new[] { "glide" }, 1),
                 ["land"]       = new(new[] { "land", "land2" }, 5),        // 着陆两帧摆动 ~6 fps
             };

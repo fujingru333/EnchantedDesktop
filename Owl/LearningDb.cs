@@ -56,14 +56,15 @@ namespace EnchantedDesktop.Owl
                 _db = IntPtr.Zero;
                 return false;
             }
-            return Exec(
+            bool ok = Exec(
                 "CREATE TABLE IF NOT EXISTS WordProgress(" +
                 " word TEXT PRIMARY KEY," +
                 " state TEXT NOT NULL," +                   // seen / learning / known
                 " due_ticks INTEGER NOT NULL DEFAULT 0," +  // DateTime.Ticks；known 或无到期 = 0
                 " reviews INTEGER NOT NULL DEFAULT 0," +
                 " interval_min INTEGER NOT NULL DEFAULT 0," +
-                " updated_ticks INTEGER NOT NULL DEFAULT 0);" +
+                " updated_ticks INTEGER NOT NULL DEFAULT 0," +
+                " first_seen_ticks INTEGER NOT NULL DEFAULT 0);" +  // 首次入库时刻（每日新词计数用）
                 "CREATE TABLE IF NOT EXISTS ReviewHistory(" +
                 " id INTEGER PRIMARY KEY AUTOINCREMENT," +
                 " word TEXT NOT NULL," +
@@ -72,6 +73,10 @@ namespace EnchantedDesktop.Owl
                 " next_due_ticks INTEGER NOT NULL," +
                 " interval_min INTEGER NOT NULL DEFAULT 0);" +
                 "CREATE INDEX IF NOT EXISTS idx_history_word ON ReviewHistory(word);");
+            if (!ok) return false;
+            // 旧库升级：补 first_seen_ticks 列。ALTER 没有 IF NOT EXISTS，列已存在时报错吞掉即可
+            Exec("ALTER TABLE WordProgress ADD COLUMN first_seen_ticks INTEGER NOT NULL DEFAULT 0");
+            return true;
         }
 
         public bool Exec(string sql)

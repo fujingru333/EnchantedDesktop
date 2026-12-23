@@ -223,7 +223,7 @@ namespace EnchantedDesktop
             for (int i = 0; i < books.Count; i++)
             {
                 var b = books[i];
-                string item = $"{b.Name}　{b.Total} 词 · 已会 {b.Known} · 待复习 {b.Due}";
+                string item = $"{b.Name}　{b.Total} 词 · 已学 {b.Touched} · 已会 {b.Known} · 待复习 {b.Due}";
                 AppendMenuW(bookMenu, MF_STRING | (active == b.Name ? MF_CHECKED : 0),
                     new UIntPtr((uint)(CmdBookBase + i)), item);
             }

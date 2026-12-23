@@ -1,6 +1,6 @@
 using System.Diagnostics;
 using System.Windows;
-using System.Windows.Media;
+using System.Windows.Media.Animation;
 using EnchantedDesktop.Desktop;
 
 namespace EnchantedDesktop.Owl.Behavior
@@ -17,21 +17,29 @@ namespace EnchantedDesktop.Owl.Behavior
     /// · D 待机深化：平时眨眼/歪头不变；距上次理毛够久（≥PreenMinGapSec）才可能插入
     ///   5 帧×2 轮的理毛大动作；持续静止 DrowseAfterSec 秒后打盹——闭眼 + ±1 DIP 缓慢呼吸，
     ///   宿主移动/遮挡/受惊/起飞即醒；打盹中第一击只叫醒，第二击才起飞。
+    /// · E 落鸟规则（2026-12-23 用户方案）：窗口容量制——一个窗沿最多站 5 只（先找不重叠位，
+    ///   站不下容忍 1/3 身位重叠，超编落任务栏）；点击惊飞的那只强制落任务栏、同伴不动；
+    ///   快速挪窗惊飞后优先落回同一个窗的新位置；宿主被关/最小化 → 窗上的鸟 2 拍确认 +
+    ///   错峰惊翅，随后全体强制落任务栏；没有窗口可落时本来就都落任务栏。
     /// · 飞行升级：轨迹 = OwlMotion 二次贝塞尔弧线（随机朝上鼓出的弧顶），
     ///   进近段 smoothstep 缓出减速——OwlMotion 管"怎么走"，OwlBehavior 管"做什么"。
     /// </summary>
     public sealed class OwlBehavior : IOwlTickable
     {
-        private enum State { Waiting, Recovering, Flying, FindingPerch, Perched, Returning }
+        private enum State { Waiting, Recovering, Flying, FindingPerch, Perched, Returning, Leaving }
+
+        /// <summary>起飞的缘由，决定这次"惊飞"想落去哪（FindTarget 按它挑目标）：
+        /// Env=常规（遮挡/挤压等，避旧宿主任意找）；Click=被点击（强制任务栏，其余同伴不动）；
+        /// HostMove=宿主被挪动（惊飞后优先落回同一个小窗的新位置）；
+        /// HostGone=宿主窗口没了（被关/最小化，全体错峰惊翅后强制任务栏）。</summary>
+        private enum StartleKind { Env, Click, HostMove, HostGone }
 
         private readonly Views.OwlWindow _window;
         private readonly Animation.OwlAnimator _animator;
-        private readonly DesktopMonitor _monitor = new();
         private readonly PositionCalculator _calc = new();
         private readonly Random _rnd = new();
         private readonly Stopwatch _clock = Stopwatch.StartNew();
 
-        private readonly double _dpiX, _dpiY;
         private readonly Size _owlSize;      // 窗口尺寸（DIP）
         private readonly Point _home;        // 等待悬停点（左下角）
         private readonly double _minY;       // 飞行/悬停时窗口上沿不许越过的工作区顶
@@ -48,8 +56,14 @@ namespace EnchantedDesktop.Owl.Behavior
         private IntPtr _perchHwnd;           // Perched 时的宿主（IntPtr.Zero = 任务栏）
         private Rect _perchBounds;           // 上一 tick 的宿主边界（算速度/跟随基准）
         private IntPtr _avoidHwnd = IntPtr.Zero;   // 刚起飞后暂时避开的宿主
+        private IntPtr _preferHwnd = IntPtr.Zero;  // 挪窗惊飞后想落回去的原宿主（用户规则：惊飞→飞走→继续落小窗）
+        private bool _forceTaskbar;          // 点惊/宿主被关 → 这次落定必须去任务栏
+        private int _forceFailCount;         // 强制任务栏连续落空次数（3 次=任务栏竖放/自动隐藏？放弃强制防死等）
+        private int _hostGoneTicks;          // 宿主连续消失的 tick 数（2 拍确认，防 DWM 抖动误判）
+        private int _panicDelayTicks = -1;   // 宿主消失后的错峰惊翅倒计时；-1 = 未安排
         private Point _awayFrom;             // Recovering 横漂的远离基准（旧宿主中心）
         private int _taskbarUpgradeTicks;    // 停在任务栏时，距下次"看看有没有更好的窗口落点"的倒计时
+        private int _taskbarUpgradeEvery;    // 本只鸟的挪窝检查间隔（落定时抽签 3~8s，多只不同相）
 
         // B：分级反应
         private int _fastTicks;              // 时间窗内快速移动的累计 tick 数
@@ -89,14 +103,15 @@ namespace EnchantedDesktop.Owl.Behavior
         private const int LandTicks = 10;         // 降落姿势时长
         private const int RecoverTicks = 14;      // 起飞稳定期时长
         private const int GlideTicks = 12;        // 滑翔段时长
-        private const int FlapTicks = 12;         // 巡航扇翅段时长（= 6帧×2tick 一整拍，避免切在半拍进滑翔）
+        private const int FlapTicks = 24;         // 巡航扇翅段时长（= 新24帧×1tick 一整拍，避免切在半拍进滑翔）
         private const int FastTakeoffTicks = 6;   // 快速移动累计 tick 数超过它 → 起飞（跨越零散静止拍累计）
         private const int CalmResetTicks = 5;     // 连续这么多拍静止才把快速累计清零（拖动中的换手/停顿不清账）
         private const int OccludeGraceTicks = 6;  // 中心被持续遮挡的宽限（边缘擦过不触发）
         private const int SettleTicks = 8;        // 降落下沉缓冲时长
         private const int FirstSearchTicks = 20;  // 启动/到家后约 1 秒就开始找落点
         private const int RetargetEveryTicks = 60;// 等待/返航途中每 ~2 秒重试
-        private const int TaskbarUpgradeEveryTicks = 75; // 任务栏栖息每 ~2.5 秒检查一次更好的窗口落点
+        private const int TaskbarUpgradeMinTicks = 90;   // 任务栏挪窝间隔下限（3s）；上限=+Spread → 每鸟 3~8s 随机相位
+        private const int TaskbarUpgradeSpread = 151;    // （原固定 2.5s 全员同相 = 开一个窗口扎堆起飞的主因）
         private const int BlinkTicks = 6;
         private const int TurnTicks = 30;
         private const int TurnPauseTicks = 12;
@@ -107,11 +122,28 @@ namespace EnchantedDesktop.Owl.Behavior
         private const int PreenMinGapSec = 90;      // 两次理毛最小间隔秒数
         private const int PreenLoops = 2;           // 理毛播放轮数
         private const int PreenLoopTicks = 20;      // 一轮的 tick 数（5 帧 × 4 tick/帧）
+        private const int LeaveDelayMinTicks = 25;  // 背完词后信使错峰离场的最短倒计时（tick）
+        private const int LeaveDelaySpread = 40;    // 离场倒计时随机幅度（25~64 tick ≈ 0.8~2.1s）
 
         // 单词卡：信封点击的反馈。不自动关——点卡片本体收起，猫头鹰起飞时收走
         private Views.LetterWindow? _letter;
         private long _lastEnvelopePokeMs = long.MinValue / 2;   // 双击连发 down/down/DoubleClick，400ms 内按一次算
+        private long _lastDeliverMs;   // 上次投递时刻（手动/自动都算）；构造时取启动时刻 = 开了自动投递也要先等满一个间隔
+        private int _breakLetterIdx;   // 休学问候信轮换
+        // 休学模式的普通信纸（关掉背单词后，信封仍有信可拆）
+        private static readonly string[] BreakLetters =
+        {
+            "休学进行中：不背词、不提问，只送问候。\n\n歇着吧，咕咕。想继续了，托盘 → 设置里把「背单词」勾回来。",
+            "今天天气不错，咕咕。\n\n学习的事，回来再说。信我照送。",
+            "猫头鹰待命姿势：翅膀收好、单词收好。\n\n你忙你的，有复习到点我会来。",
+        };
         private bool _cardGraded;   // 本卡是否已按过评价按钮（关卡时未评价 = 记 seen）
+
+        // 阶段二/三：信使鸟（增援）生命周期。常驻鸟 _transient=false 时这些机制全部不生效。
+        // 2026-12-23 用户定稿：信使落脚后一直等（没有耐心超时），直到用户背了词（评价四键之一，
+        // 含跳过）才错峰飞离屏幕；增援节奏归 OwlManager 的投递间隔闸门
+        private readonly bool _transient;      // 信使鸟：边缘进场 → 栖息等收信 → 背完词 → 边缘离场
+        private int _leaveDelayTicks = -1;     // 待离场倒计时（tick）；-1 = 未安排
         // 词库 + 学习进度（%LOCALAPPDATA%\EnchantedDesktop：词书 wordbooks\书名\words.txt，
         // 学习记录 learning.db SQLite，每次点信封现读，改完即生效）；进程级单例，
         // 与托盘菜单（词书切换/导入）共用，避免开两个 learning.db 句柄
@@ -122,22 +154,29 @@ namespace EnchantedDesktop.Owl.Behavior
         // 导致启动时既不播种内置词书、也不打开 learning.db，全堆在用户的第一次操作上
         static OwlBehavior() { }
 
-        public OwlBehavior(Views.OwlWindow window)
+        public OwlBehavior(Views.OwlWindow window, bool transient = false)
         {
             _window = window;
+            _transient = transient;
+            _lastDeliverMs = _clock.ElapsedMilliseconds;   // 自动投递首卡也要等满一个间隔，别一开机就弹
             _animator = new Animation.OwlAnimator(window);
-            var dpi = VisualTreeHelper.GetDpi(window);
-            _dpiX = dpi.DpiScaleX;
-            _dpiY = dpi.DpiScaleY;
             _owlSize = new Size(window.Width, window.Height);
-            _pos = new Point(window.Left, window.Top);
-            _home = _pos;
+            _pos = new Point(window.Left, window.Top);   // 出生点：管理器放在屏幕左缘外（边缘进场）
             var work = SystemParameters.WorkArea;
+            _home = new Point(work.Left + 40, work.Bottom - _owlSize.Height - 30);   // 屏内左下等待区
             _minY = work.Top + 4;
             _animator.Play("flap");
             _window.Startled += OnStartled;   // 用户点击/拖拽猫头鹰 → 受惊飞走
             _window.EnvelopePoked += OnEnvelopePoked;   // 点击信封 → 开/关单词卡（不惊飞）
             _window.Closed += OnWindowClosed;   // 收回/退出：信纸卡不该比猫头鹰活得久
+            _state = State.Returning;   // 边缘进场：从贴边出生点平滑飞回等待区，途中顺带找落点
+            // 随机相位抽签：挪窝检查每只各不相同——多只不同步行动的关键
+            _taskbarUpgradeEvery = TaskbarUpgradeMinTicks + _rnd.Next(TaskbarUpgradeSpread);
+            // 淡入进场（管理器已把 Opacity 设 0）：基值先设 1，动画从 0→1，播完自然落在基值上。
+            // 多屏下"屏外飞入"会在外接屏可见（wa 左缘外可能是外接屏），故改为屏内贴边浮现
+            _window.Opacity = 1;
+            _window.BeginAnimation(Window.OpacityProperty,
+                new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(450)));
         }
 
         // 猫头鹰窗口被收回（Ctrl双击/托盘）或程序退出：立即关掉自己名下的信纸卡
@@ -148,7 +187,8 @@ namespace EnchantedDesktop.Owl.Behavior
         }
 
         // 受惊：只在"停稳"或"悬停/正在落"时逃离；飞行途中点了不重置轨迹。
-        // D 补充：打盹中第一击只叫醒（睁眼继续待着），再点一下才飞走
+        // D 补充：打盹中第一击只叫醒（睁眼继续待着），再点一下才飞走。
+        // 用户规则（2026-12-23）：点击惊飞的这只强制落任务栏，同窗同伴一概不动
         private void OnStartled()
         {
             if (_drowsing)
@@ -156,7 +196,7 @@ namespace EnchantedDesktop.Owl.Behavior
                 Wake();
                 return;
             }
-            if (_state is State.Perched or State.Waiting or State.FindingPerch) TakeOff();
+            if (_state is State.Perched or State.Waiting or State.FindingPerch) TakeOff(StartleKind.Click);
         }
 
         // --- 信封点击：开/关单词卡。不惊飞；打盹中点信封也不叫醒（梦里的单词） ---
@@ -166,33 +206,101 @@ namespace EnchantedDesktop.Owl.Behavior
             if (now - _lastEnvelopePokeMs < 400) return;
             _lastEnvelopePokeMs = now;
 
-            if (_letter != null && _letter.IsLoaded)   // 已开 → 再点信封 = 收起（未评价 → Closed 里记 seen）
+            OwlManager.I.NoteCardActivity();   // 用户来了：增援节奏重置
+            if (_letter != null && _letter.IsLoaded)   // 自己的卡开着 → 再点信封 = 收起（未评价 → Closed 里记 seen）
             {
                 _letter.FadeClose();   // 置空交给 Closed，别在评价与否的判断之前抢先 null
                 return;
             }
-            _cardGraded = false;
-            _letter = new Views.LetterWindow();
-            _letter.Closed += OnLetterClosed;   // 关卡统一收尾：没评价过的单词按"看过一眼"记账
-            var entry = _deck.Next();   // 到期复习词优先，其次第一个新词
-            if (entry == null)          // 词库送完且无到期复习：一张说明卡
-            {
-                _letter.ShowLetter(NoMoreText, BeakAnchor());
-                return;
-            }
-            // 完成度脚注（当前词书名打头）；写库失败时换警告文案（数据可能没记上，得让用户知道）
-            var (total, known, dueNow) = _deck.Counts();
-            string book = _deck.ActiveBook;
-            string foot = _deck.SaveFailed
-                ? "⚠ 学习进度保存失败，这张卡的记录可能没写上"
-                : book.Length > 0
-                    ? $"{book} {known}/{total} · 待复习 {dueNow}"
-                    : $"词库 {known}/{total} · 待复习 {dueNow}";
-            _letter.Graded += OnCardGraded;
-            _letter.ShowWord(entry, foot, BeakAnchor());
+            var open = OwlManager.I.CurrentCard;   // 别的鸟的卡开着 → 任意信封都能收卡
+            if (open != null && open.IsLoaded) { open.FadeClose(); return; }
+            _leaveDelayTicks = -1;   // 新卡要开了：撤掉待离场倒计时
+            _lastDeliverMs = now;   // 手动送过一张，自动投递从现在重新计时
+            DeliverCard(allowFallback: true);
         }
 
-        // 四档评价：记住了=梯子进一级/毕业；模糊=10min（梯子位保留）；不认识=5min 且梯子归零；跳过=推后 30min
+        // 开一张卡（信封点击与自动投递共用）。休学/无内容各有兜底：
+        // allowFallback=false（自动投递）时静默放弃——自动节奏不该弹说明卡打扰。
+        // 返回是否真的开了卡。打盹中照开（不叫醒）。
+        private bool DeliverCard(bool allowFallback)
+        {
+            if (_letter != null && _letter.IsLoaded) return false;
+            var open = OwlManager.I.CurrentCard;   // 全局只开一张卡（多只猫头鹰共用一个"当前卡"）
+            if (open != null && open.IsLoaded) return false;
+            var s = AppSettings.Data;
+
+            string? plainText = null;
+            WordEntry? entry = null;
+            string foot = "";
+            if (!s.StudyEnabled)   // 休学：信封只送普通问候信，不送单词卡
+            {
+                if (!allowFallback) return false;
+                _breakLetterIdx = (_breakLetterIdx + 1) % BreakLetters.Length;
+                plainText = BreakLetters[_breakLetterIdx];
+            }
+            else
+            {
+                int goal = s.DailyNewGoal;
+                int todayNew = goal > 0 ? _deck.DailyNewCount() : 0;
+                int newLeft = goal <= 0 ? int.MaxValue : Math.Max(0, goal - todayNew);
+                entry = _deck.Next(newLeft);   // 到期复习词优先（不受目标限制）；预算耗尽只送复习
+                if (entry == null)
+                {
+                    if (!allowFallback) return false;
+                    // 送完了：区分"今日新词达标"与"词书真送完"，文案各说各话
+                    plainText = goal > 0 && todayNew >= goal
+                        ? $"今日新词已送够 {todayNew}/{goal} 个，咕咕！\n\n" +
+                          "到期复习到点照常送。\n" +
+                          "想多学几个：托盘 → 设置，把每日目标调大。"
+                        : NoMoreText;
+                }
+                else
+                {
+                    // 完成度脚注（当前词书名打头）＋今日新词进度；写库失败时换警告文案
+                    var (total, known, dueNow) = _deck.Counts();
+                    string book = _deck.ActiveBook;
+                    string bookPart = book.Length > 0 ? book : "词库";
+                    foot = _deck.SaveFailed
+                        ? "⚠ 学习进度保存失败，这张卡的记录可能没写上"
+                        : goal > 0
+                            ? $"{bookPart} {known}/{total} · 待复习 {dueNow} · 今日新词 {Math.Min(todayNew, goal)}/{goal}"
+                            : $"{bookPart} {known}/{total} · 待复习 {dueNow}";
+                }
+            }
+
+            _cardGraded = false;
+            _letter = new Views.LetterWindow();
+            OwlManager.I.CurrentCard = _letter;
+            _letter.Closed += OnLetterClosed;   // 关卡统一收尾：没评价过的单词按"看过一眼"记账
+            if (plainText != null)
+                _letter.ShowLetter(plainText, BeakAnchor());
+            else
+            {
+                _letter.Graded += OnCardGraded;
+                _letter.ShowWord(entry!, foot, BeakAnchor());
+            }
+            return true;
+        }
+
+        // 自动投递：到点 + 停稳（在家/栖枝，含打盹）+ 真有内容才主动送；卡开着/飞行中/休学中都不打扰
+        private void MaybeAutoDeliver(long now)
+        {
+            if (_transient) return;   // 自动投递只归常驻鸟管；信使鸟只送用户点开的信
+            var s = AppSettings.Data;
+            if (!s.AutoDeliver || !s.StudyEnabled) return;
+            if (_letter != null && _letter.IsLoaded) return;
+            var open = OwlManager.I.CurrentCard;   // 别的鸟的卡开着 = 有人正在学，不打扰
+            if (open != null && open.IsLoaded) return;
+            if (_state is not (State.Perched or State.Waiting)) return;
+            if (now - _lastDeliverMs < Math.Max(1, s.AutoDeliverIntervalMin) * 60000L) return;
+            bool ok = DeliverCard(allowFallback: false);
+            if (ok) _lastDeliverMs = now;
+            else TrayIcon.Log("auto delivered nothing (deck empty?)");   // 静默成功不留痕，空手而归才记案底
+        }
+
+        // 四档评价：记住了=梯子进一级/毕业；模糊=10min（梯子位保留）；不认识=5min 且梯子归零；跳过=推后 30min。
+        // 信使鸟只要背了词（四键之一，跳过也不例外）就完成使命，稍后错峰飞离屏幕；
+        // 下一次投递由 OwlManager 的投递间隔闸门安排
         private void OnCardGraded(Views.LetterWindow card)
         {
             if (_letter != card || card.CurrentWord == null) return;
@@ -205,16 +313,20 @@ namespace EnchantedDesktop.Owl.Behavior
                 case Views.CardGrade.Unknown: _deck.Unknown(word); break;
                 case Views.CardGrade.Skip: _deck.Skipped(word); break;
             }
+            if (_transient && _leaveDelayTicks < 0) _leaveDelayTicks = LeaveDelayMinTicks + _rnd.Next(LeaveDelaySpread);
             card.FadeClose();   // 置空交给 Closed
         }
 
-        // 卡片关了（评价关/点本体收/飞走收/程序退）：没评价过的单词按 seen 记账（推后 30min 再见）
+        // 卡片关了（评价关/点本体收/飞走收/程序退）：没评价过的单词按 seen 记账（推后 30min 再见）。
+        // 没评价 = 没背 → 信使鸟继续原地等着（2026-12-23 用户定稿：只有背了词才走）
         private void OnLetterClosed(object? sender, EventArgs e)
         {
             if (sender is not Views.LetterWindow card) return;
             if (!_cardGraded && card.CurrentWord != null)
                 _deck.MarkSeen(card.CurrentWord.Word);
             if (_letter == card) _letter = null;
+            if (OwlManager.I.CurrentCard == card) OwlManager.I.CurrentCard = null;
+            OwlManager.I.NoteCardActivity();
         }
 
         // 卡片锚点：喙的那一侧（朝右弹右侧、朝左弹左侧），高度取头部一带；最终位置由卡片按实测尺寸夹回工作区
@@ -231,13 +343,20 @@ namespace EnchantedDesktop.Owl.Behavior
             "评过「记住了/有点模糊/不认识」的单词，到时间后点信封就会再送来。\n" +
             "这本词书送完了：右键托盘图标可以换一本词书，或用「导入词库…」加新词。";
 
-        public void Tick()
+        public void Tick(DesktopSnapshot snap)
         {
             if (!_window.IsLoaded) return;
             long now = _clock.ElapsedMilliseconds;
             _dt = Math.Min(0.1, (now - _lastMs) / 1000.0);   // 钳到 100ms：卡顿后不许瞬移
             _lastMs = now;
-            var snap = _monitor.Capture(_dpiX, _dpiY);
+
+            // 信使鸟的离场倒计时：到期且停稳 → 边缘离场（飞行中不催，落定再走）
+            if (_leaveDelayTicks >= 0)
+            {
+                if (_leaveDelayTicks > 0) _leaveDelayTicks--;
+                if (_leaveDelayTicks == 0 && _state is State.Perched or State.Waiting)
+                    EnterLeaving();
+            }
 
             switch (_state)
             {
@@ -247,11 +366,13 @@ namespace EnchantedDesktop.Owl.Behavior
                 case State.FindingPerch: TickFindingPerch(snap); break;
                 case State.Perched: TickPerched(snap); break;
                 case State.Returning: TickReturning(snap); break;
+                case State.Leaving: TickLeaving(); break;
             }
 
-            // 离地飞行中信纸还开着 → 收走（卡片不追着飞）；置空与 seen 记账都在 Closed 里做
-            if (_letter != null && _state is State.Flying or State.Returning or State.Recovering)
+            // 离地飞行/离场中信纸还开着 → 收走（卡片不追着飞）；置空与 seen 记账都在 Closed 里做
+            if (_letter != null && _state is State.Flying or State.Returning or State.Recovering or State.Leaving)
                 _letter.FadeClose();
+            MaybeAutoDeliver(now);   // 节奏设置：到点且停稳且真有内容 → 主动送一张
             _animator.Tick();
         }
 
@@ -266,7 +387,7 @@ namespace EnchantedDesktop.Owl.Behavior
 
             _stateTicks++;
             if (_stateTicks == FirstSearchTicks || _stateTicks % RetargetEveryTicks == 0)
-                if (_calc.TryFindPerch(snap, _owlSize.Width, _owlSize.Height, _avoidHwnd, out _target))
+                if (FindTarget(snap, out _target))
                 {
                     _avoidHwnd = IntPtr.Zero;
                     EnterFlying();
@@ -292,7 +413,7 @@ namespace EnchantedDesktop.Owl.Behavior
 
             _stateTicks++;
             if (_stateTicks == FirstSearchTicks || _stateTicks % RetargetEveryTicks == 0)
-                if (_calc.TryFindPerch(snap, _owlSize.Width, _owlSize.Height, _avoidHwnd, out _target))
+                if (FindTarget(snap, out _target))
                 {
                     _avoidHwnd = IntPtr.Zero;
                     EnterFlying();
@@ -315,7 +436,7 @@ namespace EnchantedDesktop.Owl.Behavior
             _stateTicks++;
             if (_stateTicks < RecoverTicks) return;
 
-            if (_calc.TryFindPerch(snap, _owlSize.Width, _owlSize.Height, _avoidHwnd, out _target))
+            if (FindTarget(snap, out _target))
             {
                 _avoidHwnd = IntPtr.Zero;
                 EnterFlying();
@@ -380,6 +501,41 @@ namespace EnchantedDesktop.Owl.Behavior
             _stateTicks = 0;
         }
 
+        // --- 阶段二：进入离场——沿直线朝面朝一侧的屏幕边缘匀速飞出。不用弧线：OwlMotion
+        //     的控制点会夹回工作区内，出屏路径会被掰回来；离场直线更干脆 ---
+        private void EnterLeaving()
+        {
+            _drowsing = false;
+            _gliding = false;
+            _cushion = 0;
+            _forceTaskbar = false;       // 离场优先级最高：清掉一切惊飞意图
+            _preferHwnd = IntPtr.Zero;
+            _hostGoneTicks = 0;
+            _panicDelayTicks = -1;
+            _idlePlan = new List<(string anim, int dur)>();
+            var wa = SystemParameters.WorkArea;
+            bool right = _window.FacingRight;
+            double exitX = right ? wa.Right + _owlSize.Width + 40 : wa.Left - _owlSize.Width - 40;
+            double y = Math.Clamp(_pos.Y, _minY, wa.Bottom - _owlSize.Height - 4);
+            _target = new PerchSpot(IntPtr.Zero, new Point(exitX, y),
+                                    new Rect(wa.Left, wa.Top, wa.Width, wa.Height));
+            _state = State.Leaving;
+            _stateTicks = 0;
+            _animator.Play("flap");
+        }
+
+        // --- 阶段二：离场飞行——全程巡航不减速，出屏即关窗（Closed → 收卡 + 注销）---
+        private void TickLeaving()
+        {
+            _animator.Play("flap");
+            FaceTowards(_target.Pos.X);
+            if (StepTowards(_target.Pos, FlySpeed * 1.3))
+            {
+                TrayIcon.Log("owl leaving -> Close");
+                _window.Close();
+            }
+        }
+
         // --- 到达落点：复核宿主仍在且可站，然后摆降落姿势 ---
         private void TickFindingPerch(DesktopSnapshot snap)
         {
@@ -397,6 +553,16 @@ namespace EnchantedDesktop.Owl.Behavior
             if (now.Top < _owlSize.Height + 4) { Retarget(snap); return; }
             var range = _calc.XRange(now, _owlSize.Width, _target.Hwnd == IntPtr.Zero)!.Value;
             double x = Math.Clamp(_target.Pos.X, range.min, range.max);
+
+            // 竞态收口：选点时避开的站位，同伴可能在我飞行途中才真正落定（或改了目标）——
+            // 贴地前对同宿主站位再做一次距离校验，比 2/3 身位还近就让位重选，绝不叠罗汉
+            foreach (var m in OwlManager.I.PerchMarks(this))
+                if (m.hwnd == _target.Hwnd && Math.Abs(x - m.x) < _owlSize.Width * 2.0 / 3.0)
+                {
+                    Retarget(snap);
+                    return;
+                }
+
             MoveTo(x, now.Top - _owlSize.Height + PositionCalculator.EdgeOverlapDip);
 
             _perchHwnd = _target.Hwnd;
@@ -405,6 +571,13 @@ namespace EnchantedDesktop.Owl.Behavior
             _stateTicks = 0;
             _settleTicks = 0;            // 触发降落下沉缓冲
             _taskbarUpgradeTicks = 0;
+            _taskbarUpgradeEvery = TaskbarUpgradeMinTicks + _rnd.Next(TaskbarUpgradeSpread);   // 每次落定重新抽签
+            _forceTaskbar = false;       // 惊飞意图已兑现：落定即清
+            _preferHwnd = IntPtr.Zero;
+            _forceFailCount = 0;
+            _hostGoneTicks = 0;
+            _panicDelayTicks = -1;
+            TrayIcon.Log($"owl perched x={x:0} host={_perchHwnd}");
             _nextActionTicks = NewActionDelay();
             _animator.Play("perch");
             _window.SetFacing(true);
@@ -413,18 +586,41 @@ namespace EnchantedDesktop.Owl.Behavior
         // --- 栖息：分级反应 + 跟随 + 闲时小动作/打盹 ---
         private void TickPerched(DesktopSnapshot snap)
         {
-            if (!TryHostBounds(snap, _perchHwnd, out var now)) { TakeOff(); return; }
+            if (!TryHostBounds(snap, _perchHwnd, out var now))
+            {
+                // 宿主窗口消失（被关/最小化）：先 2 拍确认防 DWM 抖动误判，再各自错峰惊翅几拍，
+                // 随后起飞强制落任务栏——用户规则：关掉小窗，窗上的猫头鹰随机飞，最终都落任务栏
+                if (_perchHwnd != IntPtr.Zero)
+                {
+                    if (++_hostGoneTicks < 2) return;
+                    if (_panicDelayTicks < 0)
+                    {
+                        _panicDelayTicks = _rnd.Next(24);   // 0~0.8s 错峰：一群鸟不是同一拍炸窝
+                        _drowsing = false;
+                        _idlePlan = new List<(string anim, int dur)>();
+                        _animator.Play("flap");
+                        return;
+                    }
+                    if (_panicDelayTicks > 0) { _panicDelayTicks--; return; }
+                    TakeOff(StartleKind.HostGone);
+                    return;
+                }
+                TakeOff();   // 任务栏没探到（竖放/自动隐藏）：老规矩任意找落点
+                return;
+            }
+            _hostGoneTicks = 0;
 
             double dx = now.Left - _perchBounds.Left, dy = now.Top - _perchBounds.Top;
 
             // B：快速移动升级制——先展翅警示（仍跟随），累计够多才起飞；
-            // 累计跨越零散静止拍（拖动换手），真正安静下来几拍才清零
+            // 累计跨越零散静止拍（拖动换手），真正安静下来几拍才清零。
+            // 快速挪窗触发的起飞 = 挪窗惊飞：之后优先落回这同一个窗（用户规则）
             bool fast = Math.Abs(dx) > FastMovePerTick || Math.Abs(dy) > FastMovePerTick;
             if (fast)
             {
                 Wake();
                 _calmTicks = 0;
-                if (++_fastTicks > FastTakeoffTicks) { TakeOff(); return; }
+                if (++_fastTicks > FastTakeoffTicks) { TakeOff(StartleKind.HostMove); return; }
                 if (_fastTicks == 1) _idlePlan = new List<(string anim, int dur)>();   // 打断小动作
                 _animator.Play("flap");
             }
@@ -440,25 +636,27 @@ namespace EnchantedDesktop.Owl.Behavior
             // B：遮挡分级——身体覆盖区采样（任务栏宿主在 IsOccludedAt 里豁免）
             if (IsBodyOccluded(snap, now)) { TakeOff(); return; }
 
-            // 用户把窗口拖高到屏幕顶：顶上已站不下 → 起飞（否则会跟着宿主爬出屏幕）
-            if (now.Top < _owlSize.Height + 4) { TakeOff(); return; }
+            // 用户把窗口拖高到屏幕顶：顶上已站不下 → 起飞（否则会跟着宿主爬出屏幕）；仍想落回原窗
+            if (now.Top < _owlSize.Height + 4) { TakeOff(StartleKind.HostMove); return; }
 
             if (dx != 0 || dy != 0)
             {
                 Wake();   // 慢速移动同样打断打盹并清零静止计时
                 var range = _calc.XRange(now, _owlSize.Width, _perchHwnd == IntPtr.Zero);
-                if (range == null) { TakeOff(); return; }   // 窗口被压得太窄，站不下了
+                if (range == null) { TakeOff(StartleKind.HostMove); return; }   // 窗口被压得太窄，站不下了
                 _pos.X = Math.Clamp(_pos.X + dx, range.Value.min, range.Value.max);
                 _pos.Y = Math.Max(_minY, _pos.Y + dy);      // 跟随也不许越过工作区顶
                 ApplyPos();
             }
             _perchBounds = now;
 
-            // 任务栏只是临时落脚：定期看看有没有可用的窗口落点，有就搬过去
-            if (_perchHwnd == IntPtr.Zero && ++_taskbarUpgradeTicks >= TaskbarUpgradeEveryTicks)
+            // 任务栏只是临时落脚：等自己抽签的间隔到了，看看有没有可用的窗口落点
+            // （岗位制会让它跳过已有同伴的窗口；间隔 3~8s 随机相位防扎堆）
+            if (_perchHwnd == IntPtr.Zero && ++_taskbarUpgradeTicks >= _taskbarUpgradeEvery)
             {
                 _taskbarUpgradeTicks = 0;
-                if (_calc.TryFindWindowPerch(snap, _owlSize.Width, _owlSize.Height, IntPtr.Zero, out var better))
+                if (_calc.TryFindWindowPerch(snap, _owlSize.Width, _owlSize.Height, IntPtr.Zero,
+                                             OwlManager.I.PerchMarks(this), out var better))
                 {
                     _target = better;
                     _avoidHwnd = IntPtr.Zero;
@@ -509,10 +707,15 @@ namespace EnchantedDesktop.Owl.Behavior
             }
         }
 
-        // --- 起飞：进入稳定期（上扬+横漂），暂时避开刚离开的宿主 ---
-        private void TakeOff()
+        // --- 起飞：进入稳定期（上扬+横漂），随后按惊飞缘由挑目标（FindTarget）---
+        private void TakeOff(StartleKind kind = StartleKind.Env)
         {
-            _avoidHwnd = _perchHwnd;
+            TrayIcon.Log($"owl takeoff from host={_perchHwnd} state={_state} kind={kind}");
+            // 挪窗惊飞不避旧宿主（就是要落回去）；点惊/宿主被关不设定向；常规（遮挡等）避旧宿主防振荡
+            _avoidHwnd = kind == StartleKind.HostMove ? IntPtr.Zero : _perchHwnd;
+            _preferHwnd = kind == StartleKind.HostMove ? _perchHwnd : IntPtr.Zero;
+            _forceTaskbar = kind is StartleKind.Click or StartleKind.HostGone;
+            _forceFailCount = 0;
             _awayFrom = _perchHwnd == IntPtr.Zero
                 ? new Point(_pos.X + _owlSize.Width / 2, _pos.Y)
                 : new Point(_perchBounds.Left + _perchBounds.Width / 2,
@@ -527,6 +730,8 @@ namespace EnchantedDesktop.Owl.Behavior
             _gliding = false;
             _drowsing = false;
             _stillSec = 0;
+            _hostGoneTicks = 0;
+            _panicDelayTicks = -1;
             _state = State.Recovering;
             _stateTicks = 0;
             _animator.Play("flap");
@@ -542,10 +747,42 @@ namespace EnchantedDesktop.Owl.Behavior
             _animator.Play("perch");
         }
 
+        // --- 选目标：带"惊飞意图"的落点搜索（2026-12-23 用户规则）---
+        // 强制任务栏（点惊/宿主被关）→ 只找任务栏，连续 3 次落空才放弃强制（任务栏竖放/自动隐藏时防死等）；
+        // 定向回窗（挪窗惊飞）→ 先试原宿主当前边界，站不下这一轮就先常规找（意图保留到落定/宿主消失）；
+        // 都不适用 → 常规（前台 → Z 序窗口 → 任务栏）
+        private bool FindTarget(DesktopSnapshot snap, out PerchSpot spot)
+        {
+            var taken = OwlManager.I.PerchMarks(this);
+            if (_forceTaskbar)
+            {
+                if (_calc.TryFindTaskbarPerch(snap, _owlSize.Width, _owlSize.Height, taken, out spot))
+                {
+                    _forceFailCount = 0;
+                    return true;
+                }
+                spot = default;
+                if (++_forceFailCount >= 3) _forceTaskbar = false;
+                return false;
+            }
+            if (_preferHwnd != IntPtr.Zero)
+            {
+                var w = snap.ByHwnd(_preferHwnd);
+                if (w == null) _preferHwnd = IntPtr.Zero;   // 原宿主没了：定向作废
+                else if (_calc.TryWindowPerch(w, snap, _owlSize.Width, _owlSize.Height, IntPtr.Zero, taken, out spot))
+                {
+                    _preferHwnd = IntPtr.Zero;
+                    return true;
+                }
+                // 原宿主在但这会儿站不下（可能还在拖动中）：保留意图，本轮走常规、下轮再试
+            }
+            return _calc.TryFindPerch(snap, _owlSize.Width, _owlSize.Height, _avoidHwnd, taken, out spot);
+        }
+
         private void Retarget(DesktopSnapshot snap)
         {
             _animator.Play("flap");
-            if (_calc.TryFindPerch(snap, _owlSize.Width, _owlSize.Height, _avoidHwnd, out _target))
+            if (FindTarget(snap, out _target))
             {
                 _avoidHwnd = IntPtr.Zero;
                 EnterFlying();
@@ -556,6 +793,21 @@ namespace EnchantedDesktop.Owl.Behavior
                 _stateTicks = 0;
                 _gliding = false;
             }
+        }
+
+        // --- 阶段二/三：给 OwlManager 的调度与落点选点用的只读状态 ---
+        /// <summary>是否已停稳（栖息/在家悬停）——增援调度要求全员停稳才派新鸟。</summary>
+        public bool IsSettled => _state is State.Perched or State.Waiting;
+
+        /// <summary>当前站位（宿主 hwnd + 左上角 x）；未栖息返回 false。供落点选点避开同伴站位。
+        /// 飞行中/降落中的鸟也上报自己的既定目标——否则两只同时在飞的鸟互相看不见，
+        /// 会各自锁到同一个位置叠罗汉（实测 809/813 DIP 撞位）。</summary>
+        public bool TryGetPerchMark(out (IntPtr hwnd, double x) mark)
+        {
+            if (_state == State.Perched) { mark = (_perchHwnd, _pos.X); return true; }
+            if (_state is State.Flying or State.FindingPerch) { mark = (_target.Hwnd, _target.Pos.X); return true; }
+            mark = default;
+            return false;
         }
 
         // --- B：身体覆盖检测——沿窗沿取翼/中/翼三点；整行被盖立刻走，中心被盖宽限几拍，边缘擦过容忍 ---

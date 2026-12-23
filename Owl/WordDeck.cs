@@ -13,8 +13,9 @@ namespace EnchantedDesktop.Owl
     /// State: seen=展示过未评价 learning=学习中(有到期时间) known=已毕业
     public sealed record WordProgress(string State, DateTime Due, int Reviews, double IntervalMin);
 
-    /// <summary>一本词书 = wordbooks\书名\words.txt，只是"词单"；学习进度全局按词共享，换书不丢。</summary>
-    public sealed record BookInfo(string Name, int Total, int Known, int Due);
+    /// <summary>一本词书 = wordbooks\书名\words.txt，只是"词单"；学习进度全局按词共享，换书不丢。
+    /// Touched=已学（此书词单里有进度记录的词：学习中/看过/已会都算），Known=已毕业，Due=此刻到期。</summary>
+    public sealed record BookInfo(string Name, int Total, int Touched, int Known, int Due);
 
     /// <summary>
     /// 词库 + 学习进度（阶段 1.5b：记录全部落 SQLite，词库资源保持文件格式）。
@@ -125,7 +126,7 @@ namespace EnchantedDesktop.Owl
             }
         }
 
-        // 词书列表（托盘菜单/统计用）：已知与到期取全局进度表——书只是词单，进度按词共享
+        // 词书列表（托盘菜单/统计用）：已学/已会/到期取全局进度表——书只是词单，进度按词共享
         public List<BookInfo> Books()
         {
             var result = new List<BookInfo>();
@@ -138,14 +139,15 @@ namespace EnchantedDesktop.Owl
                     var file = Path.Combine(dir, "words.txt");
                     if (!File.Exists(file)) continue;
                     var words = ParseBookFile(file);
-                    int known = 0, due = 0;
+                    int touched = 0, known = 0, due = 0;
                     foreach (var w in words)
                     {
                         if (!prog.TryGetValue(w.Word, out var p)) continue;
+                        touched++;   // 有进度记录 = 学过（学习中/看过/已会都算）
                         if (p.State == "known") known++;
                         else if (p.Due <= now) due++;
                     }
-                    result.Add(new BookInfo(Path.GetFileName(dir), words.Count, known, due));
+                    result.Add(new BookInfo(Path.GetFileName(dir), words.Count, touched, known, due));
                 }
             }
             catch { /* 枚举失败按无词书：单文件兜底链还在 */ }
@@ -299,7 +301,10 @@ namespace EnchantedDesktop.Owl
         }
 
         // 抽下一封"信"：到期 learning（最早到期）→ 到期 seen → 第一个新词；null = 送完了
-        public WordEntry? Next()
+        public WordEntry? Next() => Next(int.MaxValue);
+
+        /// <summary>newBudget = 今天还能送的新词数（0 = 新词全部拦下，只送到期复习）。</summary>
+        public WordEntry? Next(int newBudget)
         {
             var words = LoadWords();
             var prog = LoadProgress();
@@ -315,7 +320,17 @@ namespace EnchantedDesktop.Owl
                 if (p.State == "learning") { if (p.Due < dueTime) { due = w; dueTime = p.Due; } }
                 else if (p.State == "seen") { if (p.Due < seenTime) { dueSeen = w; seenTime = p.Due; } }
             }
-            return due ?? dueSeen ?? firstNew;
+            return due ?? dueSeen ?? (newBudget > 0 ? firstNew : null);
+        }
+
+        /// <summary>今天已送出的新词数（first_seen_ticks 落在今天 0 点之后的行数；导入的旧档为 0 不计）。</summary>
+        public int DailyNewCount()
+        {
+            if (!_db.Ok) return 0;
+            long count = 0;
+            _db.Query("SELECT COUNT(*) FROM WordProgress WHERE first_seen_ticks >= ?",
+                stmt => count = LearningDb.ColInt(stmt, 0), DateTime.Today.Ticks);
+            return (int)count;
         }
 
         // 「记住了」：间隔梯子进一级；走完毕业 known（不再投递）
@@ -422,12 +437,13 @@ namespace EnchantedDesktop.Owl
             if (!_db.Ok) { SaveFailed = true; return; }
             long dueTicks = p.State == "known" || p.Due >= DateTime.MaxValue ? 0 : p.Due.Ticks;
             long nowTicks = DateTime.Now.Ticks;
+            // first_seen_ticks 只在首次插入时生效（ON CONFLICT 不更新它）＝"今天开始学这个词"的记账
             bool ok = _db.Run(
-                "INSERT INTO WordProgress(word, state, due_ticks, reviews, interval_min, updated_ticks) " +
-                "VALUES(?, ?, ?, ?, ?, ?) " +
+                "INSERT INTO WordProgress(word, state, due_ticks, reviews, interval_min, updated_ticks, first_seen_ticks) " +
+                "VALUES(?, ?, ?, ?, ?, ?, ?) " +
                 "ON CONFLICT(word) DO UPDATE SET state = excluded.state, due_ticks = excluded.due_ticks, " +
                 " reviews = excluded.reviews, interval_min = excluded.interval_min, updated_ticks = excluded.updated_ticks",
-                word, p.State, dueTicks, p.Reviews, (long)p.IntervalMin, nowTicks);
+                word, p.State, dueTicks, p.Reviews, (long)p.IntervalMin, nowTicks, nowTicks);
             if (ok && history != null)
                 ok = _db.Run(
                     "INSERT INTO ReviewHistory(word, result, reviewed_ticks, next_due_ticks, interval_min) " +
