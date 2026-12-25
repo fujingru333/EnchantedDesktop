@@ -27,7 +27,7 @@ namespace EnchantedDesktop.Owl.Views
             AutoDeliverBox.Content = "自动投递";
             IntervalLabel.Text = "每隔";
             IntervalUnit.Text = "分钟送一张";
-            AutoDeliverHint.Text = "只在猫头鹰停稳时主动送卡；飞行中不打扰，到期复习优先于新词。这个间隔也是信使猫头鹰的增援节奏：信封一直没人理会，每隔这么久飞来一只，直到数量上限。间隔可填小数，0.5 = 30 秒（测试期下限 0.5 分钟）。";
+            AutoDeliverHint.Text = "只在猫头鹰停稳时主动送卡；飞行中不打扰，到期复习优先于新词。这个间隔也是信使猫头鹰的增援节奏：信封一直没人理会，每隔这么久来抽签决定派不派（桌上已有鸟时鸟越多越不急着补）。间隔可填小数，0.5 = 30 秒（测试期下限 0.5 分钟）。";
             GoalLabel.Text = "每日新词目标";
             GoalUnit.Text = "个";
             GoalHint.Text = "0 = 不限";
@@ -35,7 +35,12 @@ namespace EnchantedDesktop.Owl.Views
             StudyHint.Text = "取消勾选即休学：信封只送普通问候信，不送单词卡，自动投递一并停用。";
             OwlCountLabel.Text = "桌面猫头鹰";
             OwlCountUnit.Text = "只";
-            OwlCountHint.Text = "1 = 只有常驻一只；2~50 时若信封一直没人理会，每隔「自动投递间隔」会有信使猫头鹰从屏幕边缘飞来落脚，直到这个数量为止。信使背完词（四键之一，跳过也算）才飞走；一个小窗沿最多站 5 只，站不下的落任务栏。改动即时生效。";
+            OwlCountHint.Text = "1 = 只有常驻一只；2~50 时若信封一直没人理会，每隔「自动投递间隔」会有信使猫头鹰从屏幕边缘飞来落脚。补位看抽签：桌上已有鸟时按概率来、鸟越多越不急着补，不再死板凑满这个数。信使背完词（四键之一，跳过也算）才飞走；一个小窗沿最多站 5 只，站不下的落任务栏。改动即时生效。";
+            TaskCapLabel.Text = "差事板上限";
+            TaskCapUnit.Text = "只";
+            TaskCapHint.Text = "差事板（灰毛老信使埃罗尔）：清单里每条待办派一只，桌面同时最多几只；待办再多，超出的排队等前面的鸟办完腾位。1~6，改动即时生效。";
+            ForceReminderBox.Content = "强制提醒（待办必有差事鸟）";
+            ForceReminderHint.Text = "勾上：每条待办都有一只灰毛差事鸟盯梢——鸟被点飞、收掉都会自动回来（哪怕关掉还是在）；任务办完点掉，对应的差事鸟就告别飞走。托盘勾掉「猫头鹰」只收回白猫头鹰，差事鸟不动。不勾：勾掉「猫头鹰」时白猫头鹰和差事鸟一起收回。改动即时生效。";
 
             var s = AppSettings.Data;
             OpacitySlider.Value = s.LetterOpacity;
@@ -45,6 +50,8 @@ namespace EnchantedDesktop.Owl.Views
             GoalBox.Text = s.DailyNewGoal.ToString();
             StudyBox.IsChecked = s.StudyEnabled;
             OwlCountBox.Text = s.OwlCount.ToString();
+            TaskCapBox.Text = s.TaskOwlCap.ToString();
+            ForceReminderBox.IsChecked = s.ForceReminder;
             _wired = true;
 
             OpacitySlider.ValueChanged += (_, _) =>
@@ -95,6 +102,28 @@ namespace EnchantedDesktop.Owl.Views
                     AppSettings.Data.OwlCount = Math.Clamp(v, 1, 50);
                     AppSettings.Save();
                 }
+            };
+
+            // 差事板上限：1~6，即时生效并立刻对齐桌上的差事鸟
+            TaskCapBox.TextChanged += (_, _) =>
+            {
+                if (!_wired) return;
+                if (int.TryParse(TaskCapBox.Text.Trim(), out var v))
+                {
+                    AppSettings.Data.TaskOwlCap = Math.Clamp(v, 1, 6);
+                    AppSettings.Save();
+                    OwlManager.I.SyncTaskOwls();
+                }
+            };
+
+            // 强制提醒：关掉的一刻立刻对齐现状（活不在岗的差事鸟马上走鸟）；开启无即时动作
+            ForceReminderBox.Checked += (_, _) => WriteBool(v => v.ForceReminder = true);
+            ForceReminderBox.Unchecked += (_, _) =>
+            {
+                if (!_wired) return;
+                AppSettings.Data.ForceReminder = false;
+                AppSettings.Save();
+                OwlManager.I.SyncTaskOwls();
             };
         }
 

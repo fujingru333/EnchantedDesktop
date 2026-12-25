@@ -24,7 +24,7 @@ namespace EnchantedDesktop
         private const int NIM_ADD = 0, NIM_DELETE = 2;
         private const uint NIF_MESSAGE = 0x1, NIF_ICON = 0x2, NIF_TIP = 0x4;
         private const uint WM_LBUTTONUP = 0x0202, WM_RBUTTONUP = 0x0205;
-        private const uint MF_STRING = 0x0, MF_CHECKED = 0x8, MF_POPUP = 0x10, MF_SEPARATOR = 0x800;
+        private const uint MF_STRING = 0x0, MF_CHECKED = 0x8, MF_POPUP = 0x10, MF_GRAYED = 0x2, MF_SEPARATOR = 0x800;
         private const uint TPM_RETURNCMD = 0x100, TPM_RIGHTBUTTON = 0x2, TPM_NONOTIFY = 0x80;
         private const int IDC_ARROW = 32512;
 
@@ -104,11 +104,28 @@ namespace EnchantedDesktop
         [DllImport("user32.dll")] private static extern IntPtr GetDC(IntPtr h);
         [DllImport("user32.dll")] private static extern int ReleaseDC(IntPtr h, IntPtr hdc);
 
-        // 异常日志：App 全局异常钩子落盘用（桌面宠物无人看守，出错至少留个案底）
+        // 异常日志：App 全局异常钩子落盘用（桌面宠物无人看守，出错至少留个案底）。
+        // 2026-12-25 加封顶：曾经无截断涨到 5.3GB 把探针/磁盘都拖垮；超 20MB 只留最后 1MB
         internal static void Log(string line)
         {
-            try { File.AppendAllText(@"D:\test\magic\tray_debug.log",
-                string.Format("{0:HH:mm:ss.fff} pid={1} {2}\r\n", DateTime.Now, Environment.ProcessId, line)); }
+            try
+            {
+                var path = @"D:\test\magic\tray_debug.log";
+                var f = new FileInfo(path);
+                if (f.Exists && f.Length > 20 * 1024 * 1024)
+                {
+                    byte[] keep;
+                    using (var src = f.OpenRead())   // 先读完关流，再写同一路径（写时流还开着会被 FileShare.Read 拒绝）
+                    {
+                        src.Seek(-1024 * 1024, SeekOrigin.End);
+                        keep = new byte[1024 * 1024];
+                        int n = src.Read(keep, 0, keep.Length);
+                    }
+                    File.WriteAllBytes(path, keep);
+                }
+                File.AppendAllText(path,
+                    string.Format("{0:HH:mm:ss.fff} pid={1} {2}\r\n", DateTime.Now, Environment.ProcessId, line));
+            }
             catch { /* 日志失败不碍事 */ }
         }
         [DllImport("gdi32.dll")] private static extern IntPtr CreateBitmap(int w, int h, int planes, int bits, byte[] data);
@@ -187,15 +204,18 @@ namespace EnchantedDesktop
             if (self != null && msg == WM_APP_CALLBACK)
             {
                 uint mouse = (uint)(long)lp;
-                if (mouse == WM_LBUTTONUP) OwlManager.I.ToggleOwl();
-                else if (mouse == WM_RBUTTONUP) self.OnRightClick();
+                // 左键单击=弹菜单（2026-12-25 用户定：单击托盘图标是下意识动作，绑"收回/放出"
+                // 总开关等于埋雷——一点图标鸟全没了）；收/放只走右键菜单里带勾的「猫头鹰」项
+                if (mouse == WM_LBUTTONUP || mouse == WM_RBUTTONUP) self.OnRightClick();
                 return IntPtr.Zero;
             }
             return DefWindowProcW(hwnd, msg, wp, lp);
         }
 
-        // 菜单项 ID：1=猫头鹰 2=退出 10+=词书（按 Books() 顺序）30=导入词库 31=打开词库文件夹 40=单文件词库 50+=删除词书（自导入书，按过滤后顺序）
+        // 菜单项 ID：1=猫头鹰 2=退出 10+=词书（按 Books() 顺序）30=导入词库 31=打开词库文件夹 40=单文件词库
+        //            50+=删除词书（自导入书，按过滤后顺序）60=任务清单 61=暂停差事 62=清掉已办
         private const int CmdToggleOwl = 1, CmdExit = 2, CmdImport = 30, CmdBooksFolder = 31, CmdStandalone = 40, CmdDeleteBase = 50, CmdSettings = 32;
+        private const int CmdTaskList = 60, CmdTaskPause = 61, CmdTaskClear = 62;
         private const int CmdBookBase = 10;
 
         // 词书切换/导入共用的导入窗口（单例：重复点菜单只激活已有窗口）
@@ -215,7 +235,7 @@ namespace EnchantedDesktop
             List<BookInfo> delBooks = books.FindAll(b => !WordDeck.IsBuiltInBook(b.Name));   // 只有自导入书可删
 
             IntPtr menu = CreatePopupMenu();
-            AppendMenuW(menu, MF_STRING | (OwlManager.I.OwlRunning ? MF_CHECKED : 0), new UIntPtr(CmdToggleOwl), "猫头鹰");
+            AppendMenuW(menu, MF_STRING | (OwlManager.I.MasterOn ? MF_CHECKED : 0), new UIntPtr(CmdToggleOwl), "猫头鹰");
             AppendMenuW(menu, MF_SEPARATOR, UIntPtr.Zero, "");
 
             // 第三层：词书列表 + 词库管理
@@ -248,6 +268,20 @@ namespace EnchantedDesktop
 
             AppendMenuW(menu, MF_POPUP, new UIntPtr((ulong)studyMenu.ToInt64()), "背单词");
             AppendMenuW(menu, MF_SEPARATOR, UIntPtr.Zero, "");
+
+            // 差事板（任务清单模式）：统计灰行 + 编辑/暂停/清已办
+            IntPtr taskMenu = CreatePopupMenu();
+            var ts = TaskStore.Shared;
+            AppendMenuW(taskMenu, MF_STRING | MF_GRAYED, UIntPtr.Zero,
+                $"待办 {ts.Pending().Count} · 已结 {ts.FinishedCount}");
+            AppendMenuW(taskMenu, MF_SEPARATOR, UIntPtr.Zero, "");
+            AppendMenuW(taskMenu, MF_STRING, new UIntPtr(CmdTaskList), "任务清单…");
+            AppendMenuW(taskMenu, MF_STRING | (OwlManager.I.TaskPaused ? MF_CHECKED : 0),
+                new UIntPtr(CmdTaskPause), "暂停差事");
+            AppendMenuW(taskMenu, MF_STRING | (ts.FinishedCount > 0 ? MF_STRING : MF_GRAYED),
+                new UIntPtr(CmdTaskClear), "清掉已办");
+            AppendMenuW(menu, MF_POPUP, new UIntPtr((ulong)taskMenu.ToInt64()), "差事板");
+            AppendMenuW(menu, MF_SEPARATOR, UIntPtr.Zero, "");
             AppendMenuW(menu, MF_STRING, new UIntPtr(CmdSettings), "设置");
             AppendMenuW(menu, MF_STRING, new UIntPtr(CmdExit), "退出");
             GetCursorPos(out var p);
@@ -261,6 +295,13 @@ namespace EnchantedDesktop
             else if (cmd == CmdSettings) OpenSettings();
             else if (cmd == CmdBooksFolder) OpenBooksFolder(deck);
             else if (cmd == CmdStandalone) deck.SetActiveBook("");
+            else if (cmd == CmdTaskList) OpenTaskList();
+            else if (cmd == CmdTaskPause)
+            {
+                OwlManager.I.TaskPaused = !OwlManager.I.TaskPaused;
+                OwlManager.I.SyncTaskOwls();   // 暂停=全员卸差；恢复=按待办重新派
+            }
+            else if (cmd == CmdTaskClear) TaskStore.Shared.ClearFinished();
             else if (cmd >= CmdDeleteBase && cmd < CmdDeleteBase + delBooks.Count)
                 ConfirmDeleteBook(deck, delBooks[cmd - CmdDeleteBase]);
             else if (cmd >= CmdBookBase && cmd < CmdBookBase + books.Count)
@@ -297,6 +338,17 @@ namespace EnchantedDesktop
             _settingsWin = new Owl.Views.SettingsWindow();
             _settingsWin.Closed += (_, _) => _settingsWin = null;
             _settingsWin.Show();
+        }
+
+        // 差事板清单窗（编辑待办/办结/清已办）。单例：已开就激活
+        private static Owl.Views.TaskListWindow? _taskListWin;
+
+        private static void OpenTaskList()
+        {
+            if (_taskListWin != null) { _taskListWin.Activate(); return; }
+            _taskListWin = new Owl.Views.TaskListWindow();
+            _taskListWin.Closed += (_, _) => _taskListWin = null;
+            _taskListWin.Show();
         }
 
         private static void OpenBooksFolder(WordDeck deck)

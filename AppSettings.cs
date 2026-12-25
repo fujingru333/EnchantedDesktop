@@ -20,6 +20,12 @@ namespace EnchantedDesktop
         /// <summary>桌面同时最多几只猫头鹰（1~50）。1 = 只有常驻一只；≥2 时信封长时间没人理会
         /// 会派信使猫头鹰从边缘飞入增援。落鸟规则：一个窗沿最多 5 只，站不下的落任务栏。</summary>
         public int OwlCount { get; set; } = 1;
+        /// <summary>差事板猫头鹰上限（1~6）：每条待办派一只埃罗尔，待办再多桌面同时最多几只，
+        /// 超出的待办排队等前面的鸟办完腾出空位（2026-12-24 用户定：默认 1，任务数对应鸟数）。</summary>
+        public int TaskOwlCap { get; set; } = 1;
+        /// <summary>强制提醒（2026-12-25 用户定）：勾上=差事鸟常驻——托盘勾掉「猫头鹰」只收回白 owl，
+        /// 灰 owl 留在原地，办完差事摆完派头也不飞走，直到退出程序；不勾=勾掉「猫头鹰」时白灰一起收回。</summary>
+        public bool ForceReminder { get; set; } = true;
     }
 
     /// <summary>
@@ -34,7 +40,8 @@ namespace EnchantedDesktop
 
         private static readonly JsonSerializerOptions JsonOpt = new()
         {
-            PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+            PropertyNameCaseInsensitive = true,   // 反序列化不区分键大小写（与 TaskStore 同款保险）
         };
 
         static AppSettings() => Load();
@@ -54,6 +61,7 @@ namespace EnchantedDesktop
                 d.AutoDeliverIntervalMin = Math.Clamp(d.AutoDeliverIntervalMin, 0.5, 720);
                 d.DailyNewGoal = Math.Clamp(d.DailyNewGoal, 0, 999);
                 d.OwlCount = Math.Clamp(d.OwlCount, 1, 50);
+                d.TaskOwlCap = Math.Clamp(d.TaskOwlCap, 1, 6);
                 Data = d;
             }
             catch { /* 坏文件 → 默认值 */ }

@@ -12,6 +12,10 @@
     <Resource Include="Assets\Portraits\portrait.png" />
     <!-- 猫头鹰全部动画帧统一入库，新增帧无需改 csproj -->
     <Resource Include="Assets\Owls\Owl01\*.png" />
+    <!-- 埃罗尔（任务清单模式）皮肤帧，同上通配入库 -->
+    <Resource Include="Assets\Owls\Owl02\*.png" />
+    <!-- 埃罗尔视频重制帧（2026-12-25），FrameStore 将 Owl02 皮肤指向此目录，Owl02 留底 -->
+    <Resource Include="Assets\Owls\Owl03\*.png" />
     <!-- 内置词书（雅思/四级/六级/考研）随程序发布到输出目录 wordbooks\ 下 -->
     <None Include="wordbooks\**\words.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

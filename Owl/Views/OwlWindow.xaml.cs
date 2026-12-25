@@ -30,11 +30,30 @@ namespace EnchantedDesktop.Owl.Views
         [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
         private static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
 
-        public OwlWindow()
+        /// <summary>皮肤目录名：Owl01 白猫头鹰 / Owl02 埃罗尔，FrameStore 据此取帧。</summary>
+        public string Skin { get; }
+
+        /// <summary>岗位：Vocab=背单词信使，Task=差事板。决定点击语义（惊飞 vs 开任务卡）。</summary>
+        public OwlKind Kind { get; }
+
+        public OwlWindow(string skin = "Owl01", OwlKind kind = OwlKind.Vocab)
         {
+            Skin = skin;
+            Kind = kind;
             InitializeComponent();
 
-            Env.Source = FrameStore.Envelope();   // 信封叠层贴图（换帧只动位置，图源不变）
+            if (skin == "Owl02")
+            {
+                // 埃罗尔：信封烤在每一帧里——隐藏 Env，用基础站姿替换 XAML 里的 Owl01 默认帧
+                Env.Visibility = Visibility.Hidden;
+                Bird.Source = Animation.FrameStore.Get("stand", skin);
+            }
+            else
+            {
+                // 白 owl 也改原生帧（2026-12-24 用户定）：信封烘进 owl_*.png，叠层取消；
+                // Env 元素保留占位（EnvelopeBoxes 锚点表仍做点击判定用），恒隐藏
+                Env.Visibility = Visibility.Hidden;
+            }
 
             // 阶段一先停在屏幕左下角（和右下角的肖像错开）；阶段三接入环境感知后由停留位置计算决定
             var work = SystemParameters.WorkArea;
@@ -91,32 +110,30 @@ namespace EnchantedDesktop.Owl.Views
         // 动画层换帧
         internal void ShowFrame(System.Windows.Media.ImageSource src) => Bird.Source = src;
 
-        // --- 信封叠层 ---
-        // 锚点矩形（画布 260² 坐标）换帧时由动画层送来；画布 → 窗口 DIP 缩放固定 0.5。
-        // 点击判定也走这份矩形（原奶油色谓词随旧信封被盖住而作废）。
+        // --- 信封点击判定 ---
+        // 锚点矩形（画布 260² 坐标）随帧由动画层送来；信封像素已烤进帧图，矩形只剩点击判定一个用途
         private Rect _envBox = Rect.Empty;
-        private const double CanvasToDip = 0.5;
 
-        /// <summary>换帧：按锚点表重摆信封叠层（外扩盖住烤入旧信封，最小 34×22 保持设计尺寸）。</summary>
+        /// <summary>换帧：只同步信封点击判定矩形（外扩 5、最小 34×22 保持易点）。
+        /// 信封已烤进帧图（2026-12-24 用户定：原生嘴含信封，不再二次叠加）——
+        /// 不贴叠层、不轻摆；烤入像素就在矩形上，点到的和看到的一致。
+        /// 埃罗尔（Task）查 ErrolEnvelopeBoxes：信封叼在喙下，各帧位置随姿势变（2026-12-25 扫描实测）；
+        /// 白 owl 查 EnvelopeBoxes。</summary>
         internal void ShowEnvelope(string frame)
         {
-            if (!FrameStore.EnvelopeBoxes.TryGetValue(frame, out var b))
+            var table = Kind == OwlKind.Task ? FrameStore.ErrolEnvelopeBoxes : FrameStore.EnvelopeBoxes;
+            if (!table.TryGetValue(frame, out var b))
             {
                 _envBox = Rect.Empty;
-                Env.Visibility = Visibility.Hidden;
                 return;
             }
             double x = b.X - 5, y = b.Y - 5;
             double w = Math.Max(b.Width + 10, 34), h = Math.Max(b.Height + 10, 22);
             _envBox = new Rect(x, y, w, h);
-            Env.Width = w * CanvasToDip;
-            Env.Height = h * CanvasToDip;
-            Env.Margin = new Thickness(x * CanvasToDip, y * CanvasToDip, 0, 0);
-            Env.Visibility = Visibility.Visible;
         }
 
-        /// <summary>每个心跳：更新信封摆角（度，绕顶边中点=喙的挂点）。</summary>
-        internal void SwayEnvelope(double angleDeg) => EnvSway.Angle = angleDeg;
+        /// <summary>醉飞横滚（度，绕窗口中心）：埃罗尔飞行时的左右摇晃；白 owl 恒 0。</summary>
+        internal void SetRoll(double angleDeg) => Roll.Angle = angleDeg;
 
         // 画布像素坐标是否落在当前信封锚点矩形内（外扩 3 容差，点得稍偏也算）
         private bool EnvelopeContains(int px, int py)
@@ -151,6 +168,10 @@ namespace EnchantedDesktop.Owl.Views
         /// <summary>点了信封 → 不惊飞，由行为层展示/收起信纸卡片。</summary>
         internal event Action? EnvelopePoked;
 
+        /// <summary>点了埃罗尔嘴里的信封 → 开/收任务卡（2026-12-25 用户定：信封=任务卡，身体=惊飞，
+        /// 与白 owl「信封=信纸卡、身体=惊飞」对称）。</summary>
+        internal event Action? TaskPoked;
+
         private void RaiseStartled() => Startled?.Invoke();
 
         private void OwlWindow_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
@@ -158,7 +179,13 @@ namespace EnchantedDesktop.Owl.Views
             // Ctrl 按住时不惊飞：等双击判定收归 MouseDoubleClick 的 Close()，
             // 否则双击第一击先惊飞、猫头鹰飞走、第二击落空，收回永远不生效
             if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control)) return;
-            if (HitEnvelope(e.GetPosition(this))) { EnvelopePoked?.Invoke(); return; }
+            // 2026-12-25 用户定：两种鸟同构——信封=卡片（白 owl 信纸卡/埃罗尔任务卡），身体=惊吓互动。
+            // 埃罗尔睡着点信封：任务得醒着办 → 叫醒+开卡（OnTaskPoked）；点身体：首击只叫醒，次击飞走
+            if (HitEnvelope(e.GetPosition(this)))
+            {
+                if (Kind == OwlKind.Task) TaskPoked?.Invoke(); else EnvelopePoked?.Invoke();
+                return;
+            }
             RaiseStartled();
         }
 
@@ -166,7 +193,11 @@ namespace EnchantedDesktop.Owl.Views
         private void OwlWindow_MouseDoubleClick(object sender, MouseButtonEventArgs e)
         {
             if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control)) { Close(); return; }
-            if (HitEnvelope(e.GetPosition(this))) { EnvelopePoked?.Invoke(); return; }   // 信封上双击也按开/关信处理
+            if (HitEnvelope(e.GetPosition(this)))   // 信封上双击也按开/关卡处理
+            {
+                if (Kind == OwlKind.Task) TaskPoked?.Invoke(); else EnvelopePoked?.Invoke();
+                return;
+            }
             RaiseStartled();
         }
     }

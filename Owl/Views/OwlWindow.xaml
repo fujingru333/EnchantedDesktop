@@ -16,10 +16,14 @@
         MouseDoubleClick="OwlWindow_MouseDoubleClick">
 
     <Grid RenderTransformOrigin="0.5,0.5">
-        <!-- 镜像放在容器层：鸟和信封叠层一起翻转。
-             必须绕自身中心镜像（0.5,0.5）：默认原点是元素左上角，镜像会把整只鸟翻到窗口外，左飞全程不可见 -->
+        <!-- 镜像+横滚都放在容器层：鸟和信封叠层一起变换。
+             必须绕自身中心（0.5,0.5）：默认原点是元素左上角，镜像会把整只鸟翻到窗口外，左飞全程不可见；
+             Roll（旋转）给埃罗尔的醉飞横滚用，白 owl 恒 0° -->
         <Grid.RenderTransform>
-            <ScaleTransform x:Name="Flip" />
+            <TransformGroup>
+                <ScaleTransform x:Name="Flip" />
+                <RotateTransform x:Name="Roll" />
+            </TransformGroup>
         </Grid.RenderTransform>
 
         <!-- 所有动画帧统一 260×260 画布（显示尺寸的 2 倍），同裁剪同缩放入库，换帧不抖动；

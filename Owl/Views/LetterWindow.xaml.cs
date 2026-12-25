@@ -20,7 +20,7 @@ namespace EnchantedDesktop.Owl.Views
     /// 生命周期：不自动关——点卡片本体收起（淡出；按钮自己吃掉 MouseDown 不触发），或行为层在猫头鹰起飞时调 FadeClose 收走；
     /// 关卡统一由行为层监听 Closed 收尾：没评价过的单词按"看过一眼"记 seen。
     /// </summary>
-    public partial class LetterWindow : Window
+    public partial class LetterWindow : Window, ICardWindow
     {
         private const int GWL_EXSTYLE = -20;
         private const long WS_EX_NOACTIVATE = 0x08000000;
@@ -198,8 +198,8 @@ namespace EnchantedDesktop.Owl.Views
             Top = Math.Clamp(Top, work.Top + 4, Math.Max(work.Top + 4, work.Bottom - h - 4));
         }
 
-        /// <summary>淡出收起；重复调用安全。</summary>
-        internal void FadeClose()
+        /// <summary>淡出收起；重复调用安全。（ICardWindow 契约：管理器对信纸/任务卡一视同仁地收。）</summary>
+        public void FadeClose()
         {
             if (_closing) return;
             _closing = true;

@@ -1,0 +1,63 @@
+<Window x:Class="EnchantedDesktop.Owl.Views.TaskListWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Tasks"
+        Width="400" SizeToContent="Height"
+        WindowStyle="ToolWindow"
+        ResizeMode="NoResize"
+        ShowInTaskbar="False"
+        WindowStartupLocation="CenterScreen"
+        Background="#FDF6E8">
+
+    <!-- 差事板清单窗：一行一事，每条待办派一只埃罗尔。
+         全部中文在 .cs 赋值（本机 XAML 中文乱码），XAML 只放 ASCII。
+         SealBtn 与信纸卡/任务卡同款按钮皮肤，代码建行时引用 -->
+    <Window.Resources>
+        <Style x:Key="SealBtn" TargetType="Button">
+            <Setter Property="Background" Value="#FFF3E2"/>
+            <Setter Property="Foreground" Value="#7A5A32"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Padding" Value="3,3"/>
+            <Setter Property="BorderBrush" Value="#D9BC8C"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="B" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1"
+                                CornerRadius="12" Padding="{TemplateBinding Padding}">
+                            <Border BorderThickness="0,1,0,0" BorderBrush="#2BFFFFFF" CornerRadius="11">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="B" Property="Background" Value="#FFE9C8"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="B" Property="Background" Value="#F3DCB2"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+
+    <StackPanel Margin="16,14,16,16">
+        <TextBlock x:Name="HintText" FontSize="11" Foreground="#A08454" TextWrapping="Wrap" LineHeight="16"/>
+        <ScrollViewer MaxHeight="260" Margin="0,10,0,0" VerticalScrollBarVisibility="Auto">
+            <StackPanel x:Name="TaskListHost"/>
+        </ScrollViewer>
+        <DockPanel Margin="0,10,0,0">
+            <Button x:Name="AddBtn" DockPanel.Dock="Right" Width="56" Margin="6,0,0,0" Click="AddBtn_Click"/>
+            <TextBox x:Name="NewTaskBox" FontSize="12" Padding="4,3"
+                     VerticalContentAlignment="Center" KeyDown="NewTaskBox_KeyDown"/>
+        </DockPanel>
+        <DockPanel Margin="0,12,0,0">
+            <Button x:Name="ClearBtn" DockPanel.Dock="Right" Click="ClearBtn_Click"/>
+            <TextBlock x:Name="FootText" FontSize="11" Foreground="#A08454" VerticalAlignment="Center"/>
+        </DockPanel>
+    </StackPanel>
+</Window>

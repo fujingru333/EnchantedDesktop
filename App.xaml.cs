@@ -35,8 +35,9 @@ namespace EnchantedDesktop
             }
 
             // 猫头鹰送信（肖像已按用户要求暂时搁置，代码保留，需要时恢复 new MainWindow().Show()）
-            OwlManager.I.LaunchOwl();   // 阶段三：会找真实窗口停留/跟随/避遮挡的猫头鹰
-            _tray = new TrayIcon();     // 托盘常驻：左键开关猫头鹰，右键菜单收回/退出
+            OwlManager.I.LaunchOwl();       // 阶段三：会找真实窗口停留/跟随/避遮挡的猫头鹰
+            OwlManager.I.SyncTaskOwls();   // 差事板：按待办清单补齐埃罗尔（每条待办一只，受上限约束）
+            _tray = new TrayIcon();         // 托盘常驻：左键开关猫头鹰，右键菜单收回/退出
         }
 
         protected override void OnExit(ExitEventArgs e)
